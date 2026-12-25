@@ -13,11 +13,13 @@ async function makeESEFRequest(url) {
     const response = await axios.get(url, {
       timeout: 30000,
       headers: {
-        'Accept': 'application/vnd.api+json',
-        'User-Agent': 'EU-Filings-MCP-Server/0.0.1'
-      }
+        Accept: 'application/vnd.api+json',
+        'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
+      },
     });
 
+    if (!response.data?.data || typeof response.data.data !== 'object')
+      throw new Error('Invalid ESEF response');
     return response.data;
   } catch (error) {
     if (error.response?.status === 404) {
@@ -54,9 +56,9 @@ async function searchCompanies(query, options = {}) {
     const response = await axios.get(url, {
       timeout: 15000,
       headers: {
-        'Accept': 'application/vnd.api+json',
-        'User-Agent': 'EU-Filings-MCP-Server/0.0.1'
-      }
+        Accept: 'application/vnd.api+json',
+        'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
+      },
     });
 
     const companies = [];
@@ -76,12 +78,13 @@ async function searchCompanies(query, options = {}) {
           legal_form: entity.legalForm?.id || '',
           status: entity.status || '',
           registered_as: entity.registeredAs || '',
-          source: 'GLEIF'
+          source: 'GLEIF',
         });
       }
     }
 
-    const totalInGleif = response.data?.meta?.pagination?.total || companies.length;
+    const totalInGleif =
+      response.data?.meta?.pagination?.total || companies.length;
 
     return {
       query,
@@ -90,11 +93,11 @@ async function searchCompanies(query, options = {}) {
       total_available: totalInGleif,
       country_filter: country || 'all',
       source: 'GLEIF (Global LEI Foundation)',
-      note: totalInGleif > limit
-        ? `Showing ${companies.length} of ${totalInGleif} matches. Use LEI for detailed company info.`
-        : null
+      note:
+        totalInGleif > limit
+          ? `Showing ${companies.length} of ${totalInGleif} matches. Use LEI for detailed company info.`
+          : null,
     };
-
   } catch (error) {
     if (error.response?.status === 400) {
       throw new Error(`Invalid search query: ${query}`);
@@ -116,9 +119,9 @@ async function getCompanyByLEI(lei) {
     const gleifResponse = await axios.get(gleifUrl, {
       timeout: 10000,
       headers: {
-        'Accept': 'application/vnd.api+json',
-        'User-Agent': 'EU-Filings-MCP-Server/0.0.1'
-      }
+        Accept: 'application/vnd.api+json',
+        'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
+      },
     });
 
     if (!gleifResponse.data?.data?.attributes) {
@@ -139,14 +142,16 @@ async function getCompanyByLEI(lei) {
         legalAddress.addressLines?.join(', '),
         legalAddress.postalCode,
         legalAddress.city,
-        legalAddress.country
-      ].filter(Boolean).join(', '),
+        legalAddress.country,
+      ]
+        .filter(Boolean)
+        .join(', '),
       legal_form: entity.legalForm?.id || '',
       status: entity.status || '',
       registered_as: entity.registeredAs || '',
       registration_date: attrs.registration?.initialRegistrationDate || '',
       last_update: attrs.registration?.lastUpdateDate || '',
-      source: 'GLEIF'
+      source: 'GLEIF',
     };
 
     // Secondary: Check if company has ESEF filings
@@ -160,12 +165,11 @@ async function getCompanyByLEI(lei) {
       } else {
         companyInfo.has_esef_filings = false;
       }
-    } catch (esefError) {
-      companyInfo.has_esef_filings = false;
+    } catch {
+      companyInfo.has_esef_filings = null;
     }
 
     return companyInfo;
-
   } catch (error) {
     if (error.response?.status === 404) {
       throw new Error(`LEI not found in GLEIF database: ${lei}`);
@@ -187,42 +191,25 @@ async function getCompanyByLEI(lei) {
 async function getCompanyFilings(leiOrEntityId, options = {}) {
   const { startDate, endDate, country, limit = 100 } = options;
 
-  // First, try to get entity by LEI if it looks like an LEI (20 characters alphanumeric)
-  let entityId = leiOrEntityId;
-  let companyInfo = null;
-
-  if (leiOrEntityId.length === 20 && /^[A-Z0-9]+$/.test(leiOrEntityId)) {
-    // This looks like an LEI
-    try {
-      companyInfo = await getCompanyByLEI(leiOrEntityId);
-      entityId = companyInfo.entity_id || leiOrEntityId;
-    } catch (error) {
-      // If LEI lookup fails, try using it directly as entity ID
-    }
-  }
-
-  // Build filings query URL
-  let url = `${ESEF_API_BASE}/filings?page[size]=${limit}&sort=-processed`;
-
-  // Filter by entity ID if we have it
-  if (entityId) {
-    url += `&filter[entity.id]=${entityId}`;
-  }
-
-  if (country) {
-    url += `&filter[country]=${country.toUpperCase()}`;
-  }
-
-  if (startDate) {
-    url += `&filter[period_end][gte]=${startDate}`;
-  }
-
-  if (endDate) {
-    url += `&filter[period_end][lte]=${endDate}`;
-  }
-
-  const data = await makeESEFRequest(url);
-
+  const isLei = /^[A-Z0-9]{20}$/i.test(leiOrEntityId);
+  const companyInfo = isLei
+    ? await getCompanyByLEI(leiOrEntityId.toUpperCase())
+    : null;
+  const entityId = isLei ? companyInfo.entity_id : leiOrEntityId;
+  if (!entityId) throw new Error('No ESEF entity resolved for this identifier');
+  const filters = [{ name: 'entity.id', op: 'eq', val: entityId }];
+  if (country)
+    filters.push({ name: 'country', op: 'eq', val: country.toUpperCase() });
+  if (startDate) filters.push({ name: 'period_end', op: 'ge', val: startDate });
+  if (endDate) filters.push({ name: 'period_end', op: 'le', val: endDate });
+  const query = new URLSearchParams({
+    'page[size]': String(limit),
+    sort: '-period_end,-processed',
+    filter: JSON.stringify(filters),
+    include: 'entity',
+  });
+  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`);
+  if (!Array.isArray(data.data)) throw new Error('Invalid filings response');
   // Parse filings
   const filings = [];
 
@@ -232,7 +219,11 @@ async function getCompanyFilings(leiOrEntityId, options = {}) {
 
       // Extract entity ID from relationship link
       const entityLink = filing.relationships?.entity?.links?.related;
-      const filingEntityId = entityLink ? entityLink.split('/').pop() : '';
+      const filingEntityId =
+        filing.relationships?.entity?.data?.id ??
+        entityLink?.split('/').filter(Boolean).at(-1);
+      if (String(filingEntityId) !== String(entityId))
+        throw new Error('Filing does not match requested entity');
 
       filings.push({
         filing_id: filing.id,
@@ -241,21 +232,21 @@ async function getCompanyFilings(leiOrEntityId, options = {}) {
         period_end: attrs.period_end || '',
         processed: attrs.processed || '',
         added: attrs.added || '',
-        error_count: attrs.error_count || 0,
-        warning_count: attrs.warning_count || 0,
-        inconsistency_count: attrs.inconsistency_count || 0,
+        error_count: attrs.error_count ?? null,
+        warning_count: attrs.warning_count ?? null,
+        inconsistency_count: attrs.inconsistency_count ?? null,
         package_url: attrs.package_url || '',
         json_url: attrs.json_url || '',
         xhtml_url: attrs.xhtml_url || '',
         viewer_url: attrs.viewer_url || '',
         fxo_id: attrs.fxo_id || '',
-        sha256: attrs.sha256 || ''
+        sha256: attrs.sha256 || '',
       });
     }
   }
 
   return {
-    lei: companyInfo?.lei || leiOrEntityId,
+    lei: companyInfo?.lei ?? null,
     entity_id: entityId,
     company_name: companyInfo?.name || 'Unknown',
     filings: filings,
@@ -263,9 +254,9 @@ async function getCompanyFilings(leiOrEntityId, options = {}) {
     filters: {
       start_date: startDate,
       end_date: endDate,
-      country: country
+      country: country,
     },
-    source: 'ESEF filings.xbrl.org'
+    source: 'ESEF filings.xbrl.org',
   };
 }
 
@@ -291,10 +282,12 @@ async function getCountryCompanies(countryCode, options = {}) {
     for (const filing of data.data) {
       // Entity is in relationships.entity.links.related
       const entityLink = filing.relationships?.entity?.links?.related;
-      if (!entityLink) continue;
+      if (!entityLink && !filing.relationships?.entity?.data?.id) continue;
 
       // Extract entity ID from the link (format: /api/entities/123456)
-      const entityId = entityLink.split('/').pop();
+      const entityId =
+        filing.relationships.entity.data?.id ??
+        entityLink.split('/').filter(Boolean).at(-1);
 
       const attrs = filing.attributes || {};
 
@@ -305,8 +298,8 @@ async function getCountryCompanies(countryCode, options = {}) {
           latest_filing: {
             filing_id: filing.id,
             period_end: attrs.period_end,
-            processed: attrs.processed
-          }
+            processed: attrs.processed,
+          },
         });
       }
     }
@@ -317,7 +310,7 @@ async function getCountryCompanies(countryCode, options = {}) {
     companies: Array.from(entities.values()),
     total_found: entities.size,
     source: 'ESEF filings.xbrl.org',
-    note: 'Companies are identified by entity_id. Use get_entity_details for more information.'
+    note: 'Companies are identified by entity_id. Use get_entity_details for more information.',
   };
 }
 
@@ -342,7 +335,7 @@ async function getEntityDetails(entityId) {
     lei: attrs.identifier || '',
     name: attrs.name || '',
     api_id: attrs.api_id || '',
-    source: 'ESEF filings.xbrl.org'
+    source: 'ESEF filings.xbrl.org',
   };
 }
 
@@ -367,12 +360,12 @@ async function getFilingFacts(filingId) {
   // Download JSON representation if available
   if (attrs.json_url) {
     try {
-      const fullJsonUrl = attrs.json_url.startsWith('http') ? attrs.json_url : FILINGS_BASE + attrs.json_url;
+      const fullJsonUrl = new URL(attrs.json_url, FILINGS_BASE).href;
       const jsonResponse = await axios.get(fullJsonUrl, {
         timeout: 60000,
         headers: {
-          'Accept': 'application/json'
-        }
+          Accept: 'application/json',
+        },
       });
 
       return {
@@ -382,7 +375,7 @@ async function getFilingFacts(filingId) {
         json_url: fullJsonUrl,
         facts: jsonResponse.data,
         format: 'xbrl-json',
-        source: 'ESEF filings.xbrl.org'
+        source: 'ESEF filings.xbrl.org',
       };
     } catch (error) {
       throw new Error(`Failed to download filing JSON: ${error.message}`);
@@ -399,7 +392,7 @@ async function getFilingFacts(filingId) {
       xhtml_url: attrs.xhtml_url ? FILINGS_BASE + attrs.xhtml_url : null,
       viewer_url: attrs.viewer_url ? FILINGS_BASE + attrs.viewer_url : null,
       note: 'JSON facts not available. Use package_url or viewer_url for detailed data.',
-      source: 'ESEF filings.xbrl.org'
+      source: 'ESEF filings.xbrl.org',
     };
   }
 
@@ -425,24 +418,24 @@ async function getFilingValidation(filingId) {
 
   // Extract validation messages from included resources
   const validationMessages = included
-    .filter(item => item.type === 'validation_message')
-    .map(msg => ({
+    .filter((item) => item.type === 'validation_message')
+    .map((msg) => ({
       id: msg.id,
       severity: msg.attributes?.severity || '',
       code: msg.attributes?.code || '',
-      text: msg.attributes?.text || ''
+      text: msg.attributes?.text || '',
     }));
 
   return {
     filing_id: filingId,
     period_end: attrs.period_end,
     country: attrs.country,
-    error_count: attrs.error_count || 0,
-    warning_count: attrs.warning_count || 0,
-    inconsistency_count: attrs.inconsistency_count || 0,
+    error_count: attrs.error_count ?? null,
+    warning_count: attrs.warning_count ?? null,
+    inconsistency_count: attrs.inconsistency_count ?? null,
     validation_messages: validationMessages,
     total_messages: validationMessages.length,
-    source: 'ESEF filings.xbrl.org'
+    source: 'ESEF filings.xbrl.org',
   };
 }
 
@@ -461,26 +454,30 @@ function filterFilings(filings, filters = {}) {
   let filtered = [...filings];
 
   if (filters.startDate) {
-    filtered = filtered.filter(filing =>
-      filing.period_end && filing.period_end >= filters.startDate
+    filtered = filtered.filter(
+      (filing) => filing.period_end && filing.period_end >= filters.startDate,
     );
   }
 
   if (filters.endDate) {
-    filtered = filtered.filter(filing =>
-      filing.period_end && filing.period_end <= filters.endDate
+    filtered = filtered.filter(
+      (filing) => filing.period_end && filing.period_end <= filters.endDate,
     );
   }
 
   if (filters.country) {
-    filtered = filtered.filter(filing =>
-      filing.country && filing.country.toUpperCase() === filters.country.toUpperCase()
+    filtered = filtered.filter(
+      (filing) =>
+        filing.country &&
+        filing.country.toUpperCase() === filters.country.toUpperCase(),
     );
   }
 
   if (filters.maxErrors !== undefined) {
-    filtered = filtered.filter(filing =>
-      (filing.error_count || 0) <= filters.maxErrors
+    filtered = filtered.filter(
+      (filing) =>
+        filing.error_count != null &&
+        Number(filing.error_count) <= filters.maxErrors,
     );
   }
 
@@ -500,13 +497,16 @@ function filterFilings(filings, filters = {}) {
  */
 async function getDimensionalFacts(leiOrEntityId, filingId, searchCriteria) {
   const axios = require('axios');
-  const { downloadAndParseXBRL, findDimensionalFacts } = require('./xbrl-parser.js');
+  const {
+    downloadAndParseXBRL,
+    findDimensionalFacts,
+  } = require('./xbrl-parser.js');
 
   try {
     // Get filing details
     const filingUrl = `${ESEF_API_BASE}/filings/${filingId}`;
     const filingResponse = await axios.get(filingUrl, {
-      headers: { 'Accept': 'application/vnd.api+json' }
+      headers: { Accept: 'application/vnd.api+json' },
     });
 
     const filingAttrs = filingResponse.data.data.attributes;
@@ -516,7 +516,8 @@ async function getDimensionalFacts(leiOrEntityId, filingId, searchCriteria) {
     }
 
     // Download and parse XBRL
-    const jsonUrl = `https://filings.xbrl.org${filingAttrs.json_url}`;
+    const jsonUrl = new URL(filingAttrs.json_url, 'https://filings.xbrl.org')
+      .href;
     const xbrlData = await downloadAndParseXBRL(jsonUrl, 'json');
 
     // Find matching facts
@@ -531,9 +532,8 @@ async function getDimensionalFacts(leiOrEntityId, filingId, searchCriteria) {
       facts: matchingFacts,
       totalFacts: matchingFacts.length,
       totalContexts: Object.keys(xbrlData.contexts).length,
-      source: 'ESEF XBRL Dimensional Analysis'
+      source: 'ESEF XBRL Dimensional Analysis',
     };
-
   } catch (error) {
     throw new Error(`Failed to get dimensional facts: ${error.message}`);
   }
@@ -547,9 +547,17 @@ async function getDimensionalFacts(leiOrEntityId, filingId, searchCriteria) {
  * @param {Object} filters - Additional filters
  * @returns {Promise<Object>} Matching facts across filings
  */
-async function searchFactsByValue(lei, targetValue, tolerance = 50000000, filters = {}) {
+async function searchFactsByValue(
+  lei,
+  targetValue,
+  tolerance = 50000000,
+  filters = {},
+) {
   const axios = require('axios');
-  const { downloadAndParseXBRL, findDimensionalFacts } = require('./xbrl-parser.js');
+  const {
+    downloadAndParseXBRL,
+    findDimensionalFacts,
+  } = require('./xbrl-parser.js');
 
   try {
     const maxFilings = filters.maxFilings || 5;
@@ -562,6 +570,7 @@ async function searchFactsByValue(lei, targetValue, tolerance = 50000000, filter
     }
 
     const allMatches = [];
+    const skippedFilings = [];
     let filingsSearched = 0;
 
     for (const filing of filings.filings) {
@@ -569,54 +578,58 @@ async function searchFactsByValue(lei, targetValue, tolerance = 50000000, filter
         // Get filing details
         const filingUrl = `${ESEF_API_BASE}/filings/${filing.filing_id}`;
         const filingResponse = await axios.get(filingUrl, {
-          headers: { 'Accept': 'application/vnd.api+json' }
+          headers: { Accept: 'application/vnd.api+json' },
         });
 
         const filingAttrs = filingResponse.data.data.attributes;
 
         if (!filingAttrs.json_url) {
+          skippedFilings.push(filing.filing_id);
           continue;
         }
 
         // Download and parse XBRL
-        const jsonUrl = `https://filings.xbrl.org${filingAttrs.json_url}`;
+        const jsonUrl = new URL(
+          filingAttrs.json_url,
+          'https://filings.xbrl.org',
+        ).href;
         const xbrlData = await downloadAndParseXBRL(jsonUrl, 'json');
 
         // Build search criteria
         const searchCriteria = {
           valueRange: {
             min: targetValue - tolerance,
-            max: targetValue + tolerance
+            max: targetValue + tolerance,
           },
           concept: filters.concept,
-          dimensions: filters.dimensions
+          dimensions: filters.dimensions,
         };
 
         const facts = findDimensionalFacts(xbrlData, searchCriteria);
 
         // Add filing context to each fact
-        facts.forEach(fact => {
+        facts.forEach((fact) => {
           allMatches.push({
             ...fact,
             filing_id: filing.filing_id,
             filing_period: filing.period_end,
             filing_country: filing.country,
-            processed_date: filing.processed
+            processed_date: filing.processed,
           });
         });
 
         filingsSearched++;
 
         // Rate limiting
-        await new Promise(resolve => setTimeout(resolve, 200));
-
+        await new Promise((resolve) => setTimeout(resolve, 200));
       } catch (error) {
-        // Skip failed filings
+        skippedFilings.push(filing.filing_id);
         continue;
       }
     }
 
     // Sort by deviation from target
+    if (!filingsSearched) throw new Error('No filings could be searched');
     allMatches.sort((a, b) => {
       const devA = Math.abs(a.value - targetValue);
       const devB = Math.abs(b.value - targetValue);
@@ -629,16 +642,16 @@ async function searchFactsByValue(lei, targetValue, tolerance = 50000000, filter
       tolerance,
       searchRange: {
         min: targetValue - tolerance,
-        max: targetValue + tolerance
+        max: targetValue + tolerance,
       },
       filters,
       matches: allMatches,
       totalMatches: allMatches.length,
       filingsSearched,
+      skippedFilings,
       closestMatch: allMatches[0] || null,
-      source: 'ESEF Cross-Filing Value Search'
+      source: 'ESEF Cross-Filing Value Search',
     };
-
   } catch (error) {
     throw new Error(`Value search failed: ${error.message}`);
   }
@@ -654,5 +667,5 @@ module.exports = {
   getFilingValidation,
   filterFilings,
   getDimensionalFacts,
-  searchFactsByValue
+  searchFactsByValue,
 };

@@ -7,6 +7,12 @@ const cheerio = require('cheerio');
  * @returns {Object} Parsed facts with structure
  */
 function parseXBRLJSON(jsonData) {
+  if (
+    !jsonData?.facts ||
+    typeof jsonData.facts !== 'object' ||
+    Array.isArray(jsonData.facts)
+  )
+    throw new Error('Invalid XBRL JSON facts');
   const facts = [];
   const contexts = {};
   const units = {};
@@ -18,7 +24,7 @@ function parseXBRLJSON(jsonData) {
         id: contextId,
         period: contextData.period || {},
         entity: contextData.entity || {},
-        dimensions: extractDimensionsFromContext(contextData)
+        dimensions: extractDimensionsFromContext(contextData),
       };
     }
   }
@@ -28,7 +34,7 @@ function parseXBRLJSON(jsonData) {
     for (const [unitId, unitData] of Object.entries(jsonData.units)) {
       units[unitId] = {
         id: unitId,
-        measures: unitData.measures || []
+        measures: unitData.measures || [],
       };
     }
   }
@@ -64,7 +70,9 @@ function parseXBRLJSON(jsonData) {
       // Extract explicit dimensions (excluding standard ones)
       const explicitDimensions = {};
       for (const [key, value] of Object.entries(fact.dimensions)) {
-        if (!['concept', 'period', 'entity', 'language', 'unit'].includes(key)) {
+        if (
+          !['concept', 'period', 'entity', 'language', 'unit'].includes(key)
+        ) {
           explicitDimensions[key] = value;
         }
       }
@@ -87,7 +95,7 @@ function parseXBRLJSON(jsonData) {
           periodStart,
           periodEnd,
           dimensions: explicitDimensions,
-          dimensionCount: Object.keys(explicitDimensions).length
+          dimensionCount: Object.keys(explicitDimensions).length,
         });
       }
     }
@@ -98,7 +106,7 @@ function parseXBRLJSON(jsonData) {
     contexts,
     units,
     totalFacts: facts.length,
-    totalContexts: Object.keys(contexts).length
+    totalContexts: Object.keys(contexts).length,
   };
 }
 
@@ -115,7 +123,9 @@ function extractDimensionsFromContext(contextData) {
 
     // Handle explicit dimensions
     if (segment.explicitMember) {
-      for (const [dimension, member] of Object.entries(segment.explicitMember)) {
+      for (const [dimension, member] of Object.entries(
+        segment.explicitMember,
+      )) {
         dimensions[dimension] = member;
       }
     }
@@ -137,11 +147,12 @@ function extractDimensionsFromContext(contextData) {
  * @returns {*} Parsed value
  */
 function parseFactValue(value) {
-  if (typeof value === 'string') {
-    const numeric = parseFloat(value);
-    if (!isNaN(numeric)) {
-      return numeric;
-    }
+  if (
+    typeof value === 'string' &&
+    /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim())
+  ) {
+    const number = Number(value);
+    if (Number.isFinite(number)) return number;
   }
   return value;
 }
@@ -164,43 +175,47 @@ function findDimensionalFacts(xbrlData, criteria = {}) {
   // Filter by concept
   if (concept) {
     const conceptLower = concept.toLowerCase();
-    matchingFacts = matchingFacts.filter(fact =>
-      fact.concept.toLowerCase().includes(conceptLower)
+    matchingFacts = matchingFacts.filter((fact) =>
+      fact.concept.toLowerCase().includes(conceptLower),
     );
   }
 
   // Filter by exact value
   if (value !== undefined) {
-    matchingFacts = matchingFacts.filter(fact =>
-      Math.abs(parseFactValue(fact.value) - value) < 1000
+    matchingFacts = matchingFacts.filter(
+      (fact) => parseFactValue(fact.value) === value,
     );
   }
 
   // Filter by value range
   if (valueRange) {
     const { min, max } = valueRange;
-    matchingFacts = matchingFacts.filter(fact => {
+    matchingFacts = matchingFacts.filter((fact) => {
       const factValue = parseFactValue(fact.value);
-      return typeof factValue === 'number' &&
-             factValue >= min &&
-             factValue <= max;
+      return (
+        typeof factValue === 'number' && factValue >= min && factValue <= max
+      );
     });
   }
 
   // Filter by dimensions
   if (dimensions && Object.keys(dimensions).length > 0) {
-    matchingFacts = matchingFacts.filter(fact => {
+    matchingFacts = matchingFacts.filter((fact) => {
       if (!fact.dimensions) return false;
 
       for (const [dimKey, dimValue] of Object.entries(dimensions)) {
-        const dimLower = dimValue.toLowerCase();
+        const dimLower = String(dimValue).toLowerCase();
 
         // Check if any dimension matches
-        const hasMatch = Object.entries(fact.dimensions).some(([factDimKey, factDimValue]) => {
-          const factDimValueLower = String(factDimValue).toLowerCase();
-          return factDimValueLower.includes(dimLower) ||
-                 factDimKey.toLowerCase().includes(dimKey.toLowerCase());
-        });
+        const hasMatch = Object.entries(fact.dimensions).some(
+          ([factDimKey, factDimValue]) => {
+            const factDimValueLower = String(factDimValue).toLowerCase();
+            return (
+              factDimValueLower.includes(dimLower) &&
+              factDimKey.toLowerCase().includes(dimKey.toLowerCase())
+            );
+          },
+        );
 
         if (!hasMatch) return false;
       }
@@ -252,19 +267,21 @@ function parseInlineXBRL(xhtml) {
     }
 
     // Parse dimensions
-    $(elem).find('xbrldi\\:explicitMember, explicitMember').each((j, dimElem) => {
-      const dimension = $(dimElem).attr('dimension');
-      const member = $(dimElem).text();
-      if (dimension && member) {
-        dimensions[dimension] = member;
-      }
-    });
+    $(elem)
+      .find('xbrldi\\:explicitMember, explicitMember')
+      .each((j, dimElem) => {
+        const dimension = $(dimElem).attr('dimension');
+        const member = $(dimElem).text();
+        if (dimension && member) {
+          dimensions[dimension] = member;
+        }
+      });
 
     contexts[contextId] = {
       id: contextId,
       period,
       entity,
-      dimensions
+      dimensions,
     };
   });
 
@@ -273,13 +290,15 @@ function parseInlineXBRL(xhtml) {
     const unitId = $(elem).attr('id');
     const measures = [];
 
-    $(elem).find('xbrli\\:measure, measure').each((j, measureElem) => {
-      measures.push($(measureElem).text());
-    });
+    $(elem)
+      .find('xbrli\\:measure, measure')
+      .each((j, measureElem) => {
+        measures.push($(measureElem).text());
+      });
 
     units[unitId] = {
       id: unitId,
-      measures
+      measures,
     };
   });
 
@@ -296,7 +315,9 @@ function parseInlineXBRL(xhtml) {
     if (!name || !contextRef) return;
 
     // Extract namespace and concept
-    const [namespace, concept] = name.includes(':') ? name.split(':') : ['unknown', name];
+    const [namespace, concept] = name.includes(':')
+      ? name.split(':')
+      : ['unknown', name];
 
     // Get value
     let value = $elem.text().trim();
@@ -323,7 +344,7 @@ function parseInlineXBRL(xhtml) {
       periodStart: context?.period?.startDate,
       periodEnd: context?.period?.endDate || context?.period?.instant,
       dimensions: context?.dimensions || {},
-      dimensionCount: Object.keys(context?.dimensions || {}).length
+      dimensionCount: Object.keys(context?.dimensions || {}).length,
     });
   });
 
@@ -332,7 +353,7 @@ function parseInlineXBRL(xhtml) {
     contexts,
     units,
     totalFacts: facts.length,
-    totalContexts: Object.keys(contexts).length
+    totalContexts: Object.keys(contexts).length,
   };
 }
 
@@ -347,9 +368,10 @@ async function downloadAndParseXBRL(url, format = 'json') {
     const response = await axios.get(url, {
       timeout: 60000,
       headers: {
-        'Accept': format === 'json' ? 'application/json' : 'application/xhtml+xml',
-        'User-Agent': 'EU-Filings-MCP-Server/0.0.1'
-      }
+        Accept:
+          format === 'json' ? 'application/json' : 'application/xhtml+xml',
+        'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
+      },
     });
 
     if (format === 'json') {
@@ -371,38 +393,38 @@ function classifyIFRSFact(fact) {
   if (!fact.concept) return 'Unknown';
 
   const concept = fact.concept.toLowerCase();
-  const hasDimensions = fact.dimensions && Object.keys(fact.dimensions).length > 0;
+  const hasDimensions =
+    fact.dimensions && Object.keys(fact.dimensions).length > 0;
 
   // Revenue classification
   if (concept.includes('revenue') || concept.includes('sales')) {
     if (hasDimensions) {
-      if (fact.dimensions['ifrs-full:ProductsAndServicesMember'] ||
-          fact.dimensions['ProductsAndServicesMember']) {
+      if (
+        Object.keys(fact.dimensions).some((key) =>
+          /Products?(AndServices)?(Axis|Member)$/.test(key),
+        )
+      )
         return 'Product Revenue';
-      }
-      if (fact.dimensions['ifrs-full:GeographicalAreasMember'] ||
-          fact.dimensions['GeographicalAreasMember']) {
-        return 'Geographic Revenue';
-      }
-      if (fact.dimensions['ifrs-full:SegmentsMember'] ||
-          fact.dimensions['SegmentsMember']) {
-        return 'Segment Revenue';
-      }
+      if (extractGeographicDimension(fact)) return 'Geographic Revenue';
+      if (extractSegmentDimension(fact)) return 'Segment Revenue';
+      return 'Dimensional Revenue';
     }
     return 'Total Revenue';
   }
 
   // Asset classification
   if (concept.includes('asset')) {
+    if (concept.includes('noncurrent') || concept.includes('non-current'))
+      return 'Non-Current Assets';
     if (concept.includes('current')) return 'Current Assets';
-    if (concept.includes('noncurrent') || concept.includes('non-current')) return 'Non-Current Assets';
     return 'Assets';
   }
 
   // Liability classification
   if (concept.includes('liability') || concept.includes('liabilities')) {
+    if (concept.includes('noncurrent') || concept.includes('non-current'))
+      return 'Non-Current Liabilities';
     if (concept.includes('current')) return 'Current Liabilities';
-    if (concept.includes('noncurrent') || concept.includes('non-current')) return 'Non-Current Liabilities';
     return 'Liabilities';
   }
 
@@ -442,14 +464,20 @@ function extractGeographicDimension(fact) {
   const geoDimensions = [
     'ifrs-full:GeographicalAreasMember',
     'GeographicalAreasMember',
+    'GeographicalAreasAxis',
     'CountriesMember',
-    'RegionsMember'
+    'CountriesAxis',
+    'RegionsMember',
+    'RegionsAxis',
   ];
 
   for (const dimKey of Object.keys(fact.dimensions)) {
-    if (geoDimensions.some(geo => dimKey.includes(geo))) {
+    if (geoDimensions.some((geo) => dimKey.includes(geo))) {
       const value = fact.dimensions[dimKey];
-      return value.replace(/Member$/, '').split(':').pop();
+      return value
+        .replace(/Member$/, '')
+        .split(':')
+        .pop();
     }
   }
 
@@ -467,14 +495,20 @@ function extractSegmentDimension(fact) {
   const segmentDimensions = [
     'ifrs-full:SegmentsMember',
     'SegmentsMember',
+    'SegmentsAxis',
     'BusinessSegmentsMember',
-    'OperatingSegmentsMember'
+    'BusinessSegmentsAxis',
+    'OperatingSegmentsMember',
+    'OperatingSegmentsAxis',
   ];
 
   for (const dimKey of Object.keys(fact.dimensions)) {
-    if (segmentDimensions.some(seg => dimKey.includes(seg))) {
+    if (segmentDimensions.some((seg) => dimKey.includes(seg))) {
       const value = fact.dimensions[dimKey];
-      return value.replace(/Member$/, '').split(':').pop();
+      return value
+        .replace(/Member$/, '')
+        .split(':')
+        .pop();
     }
   }
 
@@ -490,5 +524,5 @@ module.exports = {
   parseFactValue,
   classifyIFRSFact,
   extractGeographicDimension,
-  extractSegmentDimension
+  extractSegmentDimension,
 };

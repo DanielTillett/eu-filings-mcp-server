@@ -1,16 +1,15 @@
 const axios = require('axios');
 
-const ZEFIX_API_BASE = 'https://www.zefix.admin.ch/ZefixPublicREST/api/v1';
 const GLEIF_API_BASE = 'https://api.gleif.org/api/v1';
 
 /**
- * Search Swiss companies via ZEFIX (Swiss Commercial Register)
+ * Search Swiss companies via GLEIF
  * @param {string} query - Company name to search
  * @param {Object} options - Search options
  * @returns {Promise<Object>} Search results with company metadata
  */
 async function searchSwissCompanies(query, options = {}) {
-  const { limit = 10, canton } = options;
+  const { limit = 10 } = options;
 
   try {
     // Note: ZEFIX REST API endpoints require specific format
@@ -18,18 +17,18 @@ async function searchSwissCompanies(query, options = {}) {
     const gleifUrl = `${GLEIF_API_BASE}/lei-records`;
     const params = new URLSearchParams({
       'filter[entity.legalAddress.country]': 'CH',
-      'filter[entity.legalName]': `*${query}*`,
-      'page[size]': limit.toString()
+      'filter[entity.legalName]': query,
+      'page[size]': limit.toString(),
     });
 
     const response = await axios.get(`${gleifUrl}?${params}`, {
       timeout: 15000,
       headers: {
-        'Accept': 'application/vnd.api+json'
-      }
+        Accept: 'application/vnd.api+json',
+      },
     });
 
-    const companies = response.data.data.map(record => {
+    const companies = response.data.data.map((record) => {
       const attrs = record.attributes;
       return {
         name: attrs.entity.legalName.name,
@@ -40,10 +39,10 @@ async function searchSwissCompanies(query, options = {}) {
         address: {
           city: attrs.entity.legalAddress.city,
           postal_code: attrs.entity.legalAddress.postalCode,
-          country: attrs.entity.legalAddress.country
+          country: attrs.entity.legalAddress.country,
         },
         registration_date: attrs.registration?.initialRegistrationDate || null,
-        source: 'GLEIF (Swiss Registry)'
+        source: 'GLEIF (Swiss Registry)',
       };
     });
 
@@ -53,9 +52,8 @@ async function searchSwissCompanies(query, options = {}) {
       total_found: companies.length,
       country: 'CH',
       source: 'GLEIF API for Swiss Companies',
-      note: 'For financial reports, see get_six_listed_companies for direct report links'
+      note: 'For financial reports, see get_six_listed_companies for direct report links',
     };
-
   } catch (error) {
     throw new Error(`Swiss company search failed: ${error.message}`);
   }
@@ -74,14 +72,16 @@ async function getSwissCompanyInfo(identifier) {
       const gleifUrl = `${GLEIF_API_BASE}/lei-records/${identifier}`;
       const response = await axios.get(gleifUrl, {
         timeout: 15000,
-        headers: { 'Accept': 'application/vnd.api+json' }
+        headers: { Accept: 'application/vnd.api+json' },
       });
 
       const attrs = response.data.data.attributes;
 
       // Check if it's actually a Swiss company
       if (attrs.entity.legalAddress.country !== 'CH') {
-        throw new Error(`LEI ${identifier} belongs to ${attrs.entity.legalAddress.country}, not Switzerland`);
+        throw new Error(
+          `LEI ${identifier} belongs to ${attrs.entity.legalAddress.country}, not Switzerland`,
+        );
       }
 
       return {
@@ -95,28 +95,30 @@ async function getSwissCompanyInfo(identifier) {
           city: attrs.entity.legalAddress.city,
           postal_code: attrs.entity.legalAddress.postalCode,
           region: attrs.entity.legalAddress.region,
-          country: attrs.entity.legalAddress.country
+          country: attrs.entity.legalAddress.country,
         },
-        headquarters_address: attrs.entity.headquartersAddress ? {
-          city: attrs.entity.headquartersAddress.city,
-          country: attrs.entity.headquartersAddress.country
-        } : null,
+        headquarters_address: attrs.entity.headquartersAddress
+          ? {
+              city: attrs.entity.headquartersAddress.city,
+              country: attrs.entity.headquartersAddress.country,
+            }
+          : null,
         registration: {
           authority: attrs.entity.registrationAuthority?.id || null,
           date: attrs.registration?.initialRegistrationDate || null,
-          last_updated: attrs.registration?.lastUpdateDate || null
+          last_updated: attrs.registration?.lastUpdateDate || null,
         },
         category: attrs.entity.category || null,
         expiration_date: attrs.registration?.nextRenewalDate || null,
         source: 'GLEIF',
-        country: 'Switzerland'
+        country: 'Switzerland',
       };
-
     } else {
       // CHE number format - would need ZEFIX integration
-      throw new Error('CHE number lookup not yet implemented. Use LEI instead.');
+      throw new Error(
+        'CHE number lookup not yet implemented. Use LEI instead.',
+      );
     }
-
   } catch (error) {
     if (error.response?.status === 404) {
       throw new Error(`Swiss company not found: ${identifier}`);
@@ -146,9 +148,10 @@ async function getSIXListedCompanies() {
       investor_relations: {
         main_url: 'https://www.nestle.com/investors',
         annual_reports: 'https://www.nestle.com/investors/publications',
-        financial_statements: 'https://www.nestle.com/investors/financial-statements',
-        note: 'Reports available in PDF and interactive formats'
-      }
+        financial_statements:
+          'https://www.nestle.com/investors/financial-statements',
+        note: 'Reports available in PDF and interactive formats',
+      },
     },
     {
       name: 'Roche Holding AG',
@@ -162,8 +165,8 @@ async function getSIXListedCompanies() {
         main_url: 'https://www.roche.com/investors',
         annual_reports: 'https://www.roche.com/investors/annualreport',
         financial_statements: 'https://www.roche.com/investors/financials',
-        note: 'Full annual reports and half-year results available'
-      }
+        note: 'Full annual reports and half-year results available',
+      },
     },
     {
       name: 'Novartis AG',
@@ -175,10 +178,12 @@ async function getSIXListedCompanies() {
       website: 'https://www.novartis.com',
       investor_relations: {
         main_url: 'https://www.novartis.com/investors',
-        annual_reports: 'https://www.novartis.com/investors/financial-data/annual-results',
-        financial_statements: 'https://www.novartis.com/investors/financial-data',
-        note: 'Annual reports, financial statements, and ESG reports'
-      }
+        annual_reports:
+          'https://www.novartis.com/investors/financial-data/annual-results',
+        financial_statements:
+          'https://www.novartis.com/investors/financial-data',
+        note: 'Annual reports, financial statements, and ESG reports',
+      },
     },
     {
       name: 'UBS Group AG',
@@ -190,10 +195,12 @@ async function getSIXListedCompanies() {
       website: 'https://www.ubs.com',
       investor_relations: {
         main_url: 'https://www.ubs.com/global/en/investor-relations.html',
-        annual_reports: 'https://www.ubs.com/global/en/investor-relations/financial-information/annual-reporting.html',
-        financial_statements: 'https://www.ubs.com/global/en/investor-relations/financial-information.html',
-        note: 'Comprehensive financial reporting and regulatory filings'
-      }
+        annual_reports:
+          'https://www.ubs.com/global/en/investor-relations/financial-information/annual-reporting.html',
+        financial_statements:
+          'https://www.ubs.com/global/en/investor-relations/financial-information.html',
+        note: 'Comprehensive financial reporting and regulatory filings',
+      },
     },
     {
       name: 'Zurich Insurance Group AG',
@@ -205,10 +212,12 @@ async function getSIXListedCompanies() {
       website: 'https://www.zurich.com',
       investor_relations: {
         main_url: 'https://www.zurich.com/investor-relations',
-        annual_reports: 'https://www.zurich.com/investor-relations/results-and-reports/annual-reports',
-        financial_statements: 'https://www.zurich.com/investor-relations/results-and-reports',
-        note: 'Annual reports, half-year results, and quarterly updates'
-      }
+        annual_reports:
+          'https://www.zurich.com/investor-relations/results-and-reports/annual-reports',
+        financial_statements:
+          'https://www.zurich.com/investor-relations/results-and-reports',
+        note: 'Annual reports, half-year results, and quarterly updates',
+      },
     },
     {
       name: 'ABB Ltd',
@@ -221,9 +230,10 @@ async function getSIXListedCompanies() {
       investor_relations: {
         main_url: 'https://global.abb/group/en/investors',
         annual_reports: 'https://global.abb/group/en/investors/reports',
-        financial_statements: 'https://global.abb/group/en/investors/financial-information',
-        note: 'Full annual reports and quarterly results'
-      }
+        financial_statements:
+          'https://global.abb/group/en/investors/financial-information',
+        note: 'Full annual reports and quarterly results',
+      },
     },
     {
       name: 'Lonza Group AG',
@@ -237,8 +247,8 @@ async function getSIXListedCompanies() {
         main_url: 'https://www.lonza.com/investors',
         annual_reports: 'https://www.lonza.com/investors/financial-reports',
         financial_statements: 'https://www.lonza.com/investors/financial-data',
-        note: 'Annual reports and half-year financial statements'
-      }
+        note: 'Annual reports and half-year financial statements',
+      },
     },
     {
       name: 'Richemont (Compagnie Financière)',
@@ -251,9 +261,10 @@ async function getSIXListedCompanies() {
       investor_relations: {
         main_url: 'https://www.richemont.com/investors',
         annual_reports: 'https://www.richemont.com/investors/results-reports',
-        financial_statements: 'https://www.richemont.com/investors/financial-information',
-        note: 'Annual reports and interim financial statements'
-      }
+        financial_statements:
+          'https://www.richemont.com/investors/financial-information',
+        note: 'Annual reports and interim financial statements',
+      },
     },
     {
       name: 'Swiss Re AG',
@@ -267,8 +278,8 @@ async function getSIXListedCompanies() {
         main_url: 'https://www.swissre.com/investors',
         annual_reports: 'https://www.swissre.com/investors/financial-reports',
         financial_statements: 'https://www.swissre.com/investors/financials',
-        note: 'Full annual reports and quarterly updates'
-      }
+        note: 'Full annual reports and quarterly updates',
+      },
     },
     {
       name: 'Sika AG',
@@ -280,11 +291,13 @@ async function getSIXListedCompanies() {
       website: 'https://www.sika.com',
       investor_relations: {
         main_url: 'https://www.sika.com/en/investors.html',
-        annual_reports: 'https://www.sika.com/en/investors/reports-publications.html',
-        financial_statements: 'https://www.sika.com/en/investors/financial-information.html',
-        note: 'Annual reports and half-year results'
-      }
-    }
+        annual_reports:
+          'https://www.sika.com/en/investors/reports-publications.html',
+        financial_statements:
+          'https://www.sika.com/en/investors/financial-information.html',
+        note: 'Annual reports and half-year results',
+      },
+    },
   ];
 
   return {
@@ -297,14 +310,16 @@ async function getSIXListedCompanies() {
     data_access: {
       automated: 'Not available without FinancialReports.eu subscription',
       manual: 'Click investor_relations URLs for direct access to reports',
-      formats: 'Most companies provide PDF annual reports and financial statements',
-      standards: 'Reports follow Swiss GAAP FER, IFRS, or US-GAAP depending on company'
-    }
+      formats:
+        'Most companies provide PDF annual reports and financial statements',
+      standards:
+        'Reports follow Swiss GAAP FER, IFRS, or US-GAAP depending on company',
+    },
   };
 }
 
 module.exports = {
   searchSwissCompanies,
   getSwissCompanyInfo,
-  getSIXListedCompanies
+  getSIXListedCompanies,
 };

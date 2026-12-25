@@ -1,5 +1,12 @@
 # Unofficial European Financial Filings MCP Server
 
+## BioClaw setup
+
+Use Node.js 26 or later. Run `npm ci` and `npm test` in this checkout to build and run the offline tests. Start the stdio server with `npm start`.
+
+Use the reported XBRL unit when comparing values. A zero tolerance requests exact matches. Time series exclude comparative periods and suppress aggregate trends when dimensions are ambiguous. Check skipped filings before interpreting the results.
+
+
 A Model Context Protocol (MCP) server providing access to European company data and financial filings.
 
 ## Data Sources

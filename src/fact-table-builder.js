@@ -1,4 +1,8 @@
-const { downloadAndParseXBRL, findDimensionalFacts, classifyIFRSFact } = require('./xbrl-parser.js');
+const {
+  downloadAndParseXBRL,
+  findDimensionalFacts,
+  classifyIFRSFact,
+} = require('./xbrl-parser.js');
 const { getCompanyFilings } = require('./esef-api.js');
 
 /**
@@ -12,12 +16,18 @@ const { getCompanyFilings } = require('./esef-api.js');
  * @param {Object} options - Table options
  * @returns {Promise<Object>} Fact table with business intelligence
  */
-async function buildFactTable(lei, targetValue, tolerance = 50000000, filingId = null, options = {}) {
+async function buildFactTable(
+  lei,
+  targetValue,
+  tolerance = 50000000,
+  filingId = null,
+  options = {},
+) {
   const defaultOptions = {
     maxRows: 25,
     showDimensions: true,
     sortBy: 'deviation', // 'deviation', 'value', 'concept'
-    filters: {}
+    filters: {},
   };
 
   const tableOptions = { ...defaultOptions, ...options };
@@ -40,7 +50,7 @@ async function buildFactTable(lei, targetValue, tolerance = 50000000, filingId =
     const axios = require('axios');
     const filingUrl = `https://filings.xbrl.org/api/filings/${targetFilingId}`;
     const filingResponse = await axios.get(filingUrl, {
-      headers: { 'Accept': 'application/vnd.api+json' }
+      headers: { Accept: 'application/vnd.api+json' },
     });
 
     const filingAttrs = filingResponse.data.data.attributes;
@@ -52,25 +62,32 @@ async function buildFactTable(lei, targetValue, tolerance = 50000000, filingId =
         error: 'No XBRL JSON data available for this filing',
         note: 'Try xhtml_url or package_url for manual extraction',
         xhtml_url: filingAttrs.xhtml_url,
-        package_url: filingAttrs.package_url
+        package_url: filingAttrs.package_url,
       };
     }
 
     // 3. Download and parse XBRL
-    const jsonUrl = `https://filings.xbrl.org${filingAttrs.json_url}`;
+    const jsonUrl = new URL(filingAttrs.json_url, 'https://filings.xbrl.org')
+      .href;
     const xbrlData = await downloadAndParseXBRL(jsonUrl, 'json');
 
     // 4. Find facts in value range
     const searchCriteria = {
+      ...tableOptions.filters,
       valueRange: {
         min: targetValue - tolerance,
-        max: targetValue + tolerance
+        max: targetValue + tolerance,
       },
-      ...tableOptions.filters
     };
 
-    const matchingFacts = findDimensionalFacts(xbrlData, searchCriteria);
+    let matchingFacts = findDimensionalFacts(xbrlData, searchCriteria);
 
+    if (tableOptions.filters?.unit)
+      matchingFacts = matchingFacts.filter(
+        (f) => f.unitRef === tableOptions.filters.unit,
+      );
+    if (new Set(matchingFacts.map((f) => f.unitRef)).size > 1)
+      throw new Error('Choose one XBRL unit in options.filters.unit');
     if (matchingFacts.length === 0) {
       return {
         company: lei,
@@ -82,31 +99,35 @@ async function buildFactTable(lei, targetValue, tolerance = 50000000, filingId =
           min: targetValue - tolerance,
           max: targetValue + tolerance,
           minFormatted: formatCurrency(targetValue - tolerance),
-          maxFormatted: formatCurrency(targetValue + tolerance)
+          maxFormatted: formatCurrency(targetValue + tolerance),
         },
         table: [],
         summary: {
           totalFacts: 0,
-          message: 'No facts found in the specified value range'
-        }
+          message: 'No facts found in the specified value range',
+        },
       };
     }
 
     // 5. Enrich facts with business intelligence
     const enrichedFacts = matchingFacts.map((fact, index) => {
       const deviation = fact.value - targetValue;
-      const exactMatch = Math.abs(deviation) < 1000;
+      const exactMatch = deviation === 0;
 
       return {
         rowNumber: index + 1,
         concept: fact.concept,
         namespace: fact.namespace || 'unknown',
         value: fact.value,
+        unit: fact.unitRef,
         valueFormatted: formatCurrency(fact.value),
         exactMatch,
         deviationFromTarget: deviation,
         deviationFormatted: `${deviation >= 0 ? '+' : ''}${formatCurrency(deviation)}`,
-        deviationPercent: targetValue !== 0 ? ((deviation / targetValue) * 100).toFixed(2) + '%' : 'N/A',
+        deviationPercent:
+          targetValue !== 0
+            ? ((deviation / targetValue) * 100).toFixed(2) + '%'
+            : 'N/A',
 
         periodType: fact.periodType || 'unknown',
         periodStart: fact.periodStart,
@@ -128,7 +149,7 @@ async function buildFactTable(lei, targetValue, tolerance = 50000000, filingId =
         contextRef: fact.contextRef,
         unitRef: fact.unitRef,
         decimals: fact.decimals,
-        scale: fact.scale
+        scale: fact.scale,
       };
     });
 
@@ -139,7 +160,11 @@ async function buildFactTable(lei, targetValue, tolerance = 50000000, filingId =
     const limitedFacts = enrichedFacts.slice(0, tableOptions.maxRows);
 
     // 8. Generate business intelligence summary
-    const summary = generateFactTableSummary(enrichedFacts, targetValue, tolerance);
+    const summary = generateFactTableSummary(
+      enrichedFacts,
+      targetValue,
+      tolerance,
+    );
 
     return {
       company: lei,
@@ -152,16 +177,15 @@ async function buildFactTable(lei, targetValue, tolerance = 50000000, filingId =
         min: targetValue - tolerance,
         max: targetValue + tolerance,
         minFormatted: formatCurrency(targetValue - tolerance),
-        maxFormatted: formatCurrency(targetValue + tolerance)
+        maxFormatted: formatCurrency(targetValue + tolerance),
       },
       table: limitedFacts,
       summary,
       totalFactsFound: enrichedFacts.length,
       totalFactsReturned: limitedFacts.length,
       source: 'ESEF XBRL Dimensional Analysis',
-      xbrl_source: jsonUrl
+      xbrl_source: jsonUrl,
     };
-
   } catch (error) {
     throw new Error(`Failed to build fact table: ${error.message}`);
   }
@@ -175,23 +199,23 @@ function generateFactTableSummary(facts, targetValue, tolerance) {
     return {
       totalFacts: 0,
       exactMatches: 0,
-      message: 'No facts found'
+      message: 'No facts found',
     };
   }
 
-  const values = facts.map(f => f.value);
+  const values = facts.map((f) => f.value);
 
   return {
     totalFacts: facts.length,
-    exactMatches: facts.filter(f => f.exactMatch).length,
+    exactMatches: facts.filter((f) => f.exactMatch).length,
 
-    conceptTypes: [...new Set(facts.map(f => f.concept))],
-    uniqueConcepts: [...new Set(facts.map(f => f.concept))].length,
+    conceptTypes: [...new Set(facts.map((f) => f.concept))],
+    uniqueConcepts: [...new Set(facts.map((f) => f.concept))].length,
 
-    factsWithGeography: facts.filter(f => f.hasGeographicDimension).length,
-    factsWithSegments: facts.filter(f => f.hasSegmentDimension).length,
-    factsWithProducts: facts.filter(f => f.hasProductDimension).length,
-    factsWithDimensions: facts.filter(f => f.dimensionCount > 0).length,
+    factsWithGeography: facts.filter((f) => f.hasGeographicDimension).length,
+    factsWithSegments: facts.filter((f) => f.hasSegmentDimension).length,
+    factsWithProducts: facts.filter((f) => f.hasProductDimension).length,
+    factsWithDimensions: facts.filter((f) => f.dimensionCount > 0).length,
 
     valueRange: {
       min: Math.min(...values),
@@ -199,7 +223,9 @@ function generateFactTableSummary(facts, targetValue, tolerance) {
       minFormatted: formatCurrency(Math.min(...values)),
       maxFormatted: formatCurrency(Math.max(...values)),
       average: values.reduce((a, b) => a + b, 0) / values.length,
-      averageFormatted: formatCurrency(values.reduce((a, b) => a + b, 0) / values.length)
+      averageFormatted: formatCurrency(
+        values.reduce((a, b) => a + b, 0) / values.length,
+      ),
     },
 
     businessTypes: facts.reduce((acc, fact) => {
@@ -208,16 +234,17 @@ function generateFactTableSummary(facts, targetValue, tolerance) {
       return acc;
     }, {}),
 
-    periodTypes: [...new Set(facts.map(f => f.periodType))],
+    periodTypes: [...new Set(facts.map((f) => f.periodType))],
 
     geographicBreakdown: getGeographicBreakdown(facts),
     segmentBreakdown: getSegmentBreakdown(facts),
 
     closestMatch: facts.reduce((closest, fact) => {
-      return Math.abs(fact.deviationFromTarget) < Math.abs(closest.deviationFromTarget)
+      return Math.abs(fact.deviationFromTarget) <
+        Math.abs(closest.deviationFromTarget)
         ? fact
         : closest;
-    }, facts[0])
+    }, facts[0]),
   };
 }
 
@@ -227,13 +254,13 @@ function generateFactTableSummary(facts, targetValue, tolerance) {
 function getGeographicBreakdown(facts) {
   const breakdown = {};
 
-  facts.forEach(fact => {
+  facts.forEach((fact) => {
     if (fact.geography) {
       if (!breakdown[fact.geography]) {
         breakdown[fact.geography] = {
           count: 0,
           totalValue: 0,
-          avgValue: 0
+          avgValue: 0,
         };
       }
       breakdown[fact.geography].count++;
@@ -242,9 +269,11 @@ function getGeographicBreakdown(facts) {
   });
 
   // Calculate averages
-  Object.keys(breakdown).forEach(geo => {
+  Object.keys(breakdown).forEach((geo) => {
     breakdown[geo].avgValue = breakdown[geo].totalValue / breakdown[geo].count;
-    breakdown[geo].totalValueFormatted = formatCurrency(breakdown[geo].totalValue);
+    breakdown[geo].totalValueFormatted = formatCurrency(
+      breakdown[geo].totalValue,
+    );
     breakdown[geo].avgValueFormatted = formatCurrency(breakdown[geo].avgValue);
   });
 
@@ -257,13 +286,13 @@ function getGeographicBreakdown(facts) {
 function getSegmentBreakdown(facts) {
   const breakdown = {};
 
-  facts.forEach(fact => {
+  facts.forEach((fact) => {
     if (fact.segment) {
       if (!breakdown[fact.segment]) {
         breakdown[fact.segment] = {
           count: 0,
           totalValue: 0,
-          avgValue: 0
+          avgValue: 0,
         };
       }
       breakdown[fact.segment].count++;
@@ -272,9 +301,11 @@ function getSegmentBreakdown(facts) {
   });
 
   // Calculate averages
-  Object.keys(breakdown).forEach(seg => {
+  Object.keys(breakdown).forEach((seg) => {
     breakdown[seg].avgValue = breakdown[seg].totalValue / breakdown[seg].count;
-    breakdown[seg].totalValueFormatted = formatCurrency(breakdown[seg].totalValue);
+    breakdown[seg].totalValueFormatted = formatCurrency(
+      breakdown[seg].totalValue,
+    );
     breakdown[seg].avgValueFormatted = formatCurrency(breakdown[seg].avgValue);
   });
 
@@ -286,7 +317,10 @@ function getSegmentBreakdown(facts) {
  */
 function sortFacts(facts, sortBy) {
   if (sortBy === 'deviation') {
-    facts.sort((a, b) => Math.abs(a.deviationFromTarget) - Math.abs(b.deviationFromTarget));
+    facts.sort(
+      (a, b) =>
+        Math.abs(a.deviationFromTarget) - Math.abs(b.deviationFromTarget),
+    );
   } else if (sortBy === 'value') {
     facts.sort((a, b) => b.value - a.value);
   } else if (sortBy === 'concept') {
@@ -306,13 +340,13 @@ function formatCurrency(value) {
   const sign = value < 0 ? '-' : '';
 
   if (absValue >= 1000000000) {
-    return `${sign}€${(absValue / 1000000000).toFixed(2)}B`;
+    return `${sign}${(absValue / 1000000000).toFixed(2)}B`;
   } else if (absValue >= 1000000) {
-    return `${sign}€${(absValue / 1000000).toFixed(1)}M`;
+    return `${sign}${(absValue / 1000000).toFixed(1)}M`;
   } else if (absValue >= 1000) {
-    return `${sign}€${(absValue / 1000).toFixed(1)}K`;
+    return `${sign}${(absValue / 1000).toFixed(1)}K`;
   } else {
-    return `${sign}€${absValue.toFixed(0)}`;
+    return `${sign}${absValue.toFixed(0)}`;
   }
 }
 
@@ -325,13 +359,16 @@ function extractGeographyFromDimensions(dimensions) {
   const geoKeys = [
     'ifrs-full:GeographicalAreasMember',
     'GeographicalAreasMember',
+    'GeographicalAreasAxis',
     'CountriesMember',
+    'CountriesAxis',
     'RegionsMember',
-    'StatementGeographicalAxis'
+    'RegionsAxis',
+    'StatementGeographicalAxis',
   ];
 
   for (const key of Object.keys(dimensions)) {
-    if (geoKeys.some(geoKey => key.includes(geoKey))) {
+    if (geoKeys.some((geoKey) => key.includes(geoKey))) {
       return cleanDimensionValue(dimensions[key]);
     }
   }
@@ -348,13 +385,16 @@ function extractSegmentFromDimensions(dimensions) {
   const segmentKeys = [
     'ifrs-full:SegmentsMember',
     'SegmentsMember',
+    'SegmentsAxis',
     'BusinessSegmentsMember',
+    'BusinessSegmentsAxis',
     'OperatingSegmentsMember',
-    'StatementBusinessSegmentsAxis'
+    'OperatingSegmentsAxis',
+    'StatementBusinessSegmentsAxis',
   ];
 
   for (const key of Object.keys(dimensions)) {
-    if (segmentKeys.some(segKey => key.includes(segKey))) {
+    if (segmentKeys.some((segKey) => key.includes(segKey))) {
       return cleanDimensionValue(dimensions[key]);
     }
   }
@@ -370,12 +410,14 @@ function extractProductFromDimensions(dimensions) {
 
   const productKeys = [
     'ProductsAndServicesMember',
+    'ProductsAndServicesAxis',
     'ProductMember',
-    'SubsegmentsAxis'
+    'ProductAxis',
+    'SubsegmentsAxis',
   ];
 
   for (const key of Object.keys(dimensions)) {
-    if (productKeys.some(prodKey => key.includes(prodKey))) {
+    if (productKeys.some((prodKey) => key.includes(prodKey))) {
       return cleanDimensionValue(dimensions[key]);
     }
   }
@@ -411,7 +453,8 @@ function cleanDimensionValue(value) {
   if (!value || typeof value !== 'string') return value;
 
   return value
-    .split(':').pop() // Remove namespace
+    .split(':')
+    .pop() // Remove namespace
     .replace(/Member$/, '') // Remove 'Member' suffix
     .replace(/([A-Z])/g, ' $1') // Add spaces before capitals
     .trim();
@@ -424,5 +467,5 @@ module.exports = {
   formatCurrency,
   extractGeographyFromDimensions,
   extractSegmentFromDimensions,
-  extractProductFromDimensions
+  extractProductFromDimensions,
 };

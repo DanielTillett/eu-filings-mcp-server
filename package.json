@@ -7,7 +7,7 @@
     "eu-filings-mcp-server": "src/index.js"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "npm run build && node --test test/*.test.js",
     "start": "node src/index.js",
     "build": "mkdir -p build && cp -r src/* build/",
     "prebuild": "rm -rf build"
@@ -32,20 +32,23 @@
   "type": "commonjs",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/openpharma-org/eu-filings-mcp-server.git"
+    "url": "git+https://github.com/DanielTillett/eu-filings-mcp-server.git"
   },
-  "homepage": "https://github.com/openpharma-org/eu-filings-mcp-server",
+  "homepage": "https://github.com/DanielTillett/eu-filings-mcp-server#readme",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.15.0",
-    "axios": "^1.10.0",
-    "cheerio": "^1.0.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "axios": "^1.23.0",
+    "cheerio": "^1.2.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=26.0.0"
   },
   "files": [
     "src/",
     "README.md",
     "LICENSE"
-  ]
+  ],
+  "bugs": {
+    "url": "https://github.com/DanielTillett/eu-filings-mcp-server/issues"
+  }
 }
