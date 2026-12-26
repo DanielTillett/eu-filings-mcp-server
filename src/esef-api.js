@@ -12,41 +12,52 @@ const transientErrors = new Set([
   'EPIPE',
 ]);
 
-async function fetchESEF(url, attempts) {
-  // Bound DNS, TLS, response time and backoff together, even on a stalled socket.
-  // A shorter socket timeout can discard a slow TLS handshake and leave too
-  // little time to complete another one before the shared deadline.
-  const timeout = attempts > 1 ? 55000 : 30000;
-  const signal = attempts > 1 ? AbortSignal.timeout(timeout) : undefined;
+// Leave enough time for a slow TLS handshake. All attempts and waits share
+// the same deadline, even if the socket continues to receive data.
+const filingLookup = {
+  maxAttempts: 3,
+  requestTimeoutMs: 55000,
+  lookupBudgetMs: 55000,
+};
+const supplementaryLookup = { maxAttempts: 1, requestTimeoutMs: 30000 };
+
+function isRetryableESEFError(error) {
+  return error.response
+    ? [502, 503, 504].includes(error.response.status)
+    : transientErrors.has(error.code);
+}
+
+async function fetchESEF(url, { maxAttempts, requestTimeoutMs }, signal) {
   for (let attempt = 1; ; attempt++) {
     try {
       return await axios.get(url, {
         signal,
-        timeout,
+        timeout: requestTimeoutMs,
         headers: {
           Accept: 'application/vnd.api+json',
           'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
         },
       });
     } catch (error) {
-      if (signal?.aborted) throw new Error('Request deadline exceeded');
-      const retryable = error.response
-        ? [502, 503, 504].includes(error.response.status)
-        : transientErrors.has(error.code);
-      if (!retryable || attempt >= attempts) throw error;
+      if (attempt >= maxAttempts || !isRetryableESEFError(error)) throw error;
       await timers.setTimeout(500 * 2 ** (attempt - 1), undefined, { signal });
     }
   }
 }
 
-async function makeESEFRequest(url, attempts = 1) {
+async function makeESEFRequest(url, policy = filingLookup) {
+  const signal = policy.lookupBudgetMs
+    ? AbortSignal.timeout(policy.lookupBudgetMs)
+    : undefined;
   try {
-    const response = await fetchESEF(url, attempts);
+    const response = await fetchESEF(url, policy, signal);
 
     if (!response.data?.data || typeof response.data.data !== 'object')
       throw new Error('Invalid ESEF response');
     return response.data;
   } catch (error) {
+    if (signal?.aborted)
+      throw new Error('ESEF API request failed: Request deadline exceeded');
     if (error.response?.status === 404) {
       throw new Error('Resource not found in ESEF database');
     }
@@ -190,7 +201,7 @@ async function getCompanyByLEI(lei) {
         'page[size]': '1',
       });
       const esefUrl = `${ESEF_API_BASE}/entities?${query}`;
-      const esefData = await makeESEFRequest(esefUrl);
+      const esefData = await makeESEFRequest(esefUrl, supplementaryLookup);
 
       if (esefData.data?.[0]?.attributes?.identifier === lei) {
         companyInfo.entity_id = esefData.data[0].id;
@@ -241,7 +252,7 @@ async function getCompanyFilings(leiOrEntityId, options = {}) {
     filter: JSON.stringify(filters),
     include: 'entity',
   });
-  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`, 3);
+  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`);
   if (!Array.isArray(data.data)) throw new Error('Invalid filings response');
   // Parse filings
   const filings = [];
@@ -310,7 +321,7 @@ async function getCountryCompanies(countryCode, options = {}) {
     sort: '-processed',
     include: 'entity',
   });
-  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`, 3);
+  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`);
   if (!Array.isArray(data.data)) throw new Error('Invalid filings response');
 
   // Extract unique entities
@@ -371,7 +382,7 @@ async function getEntityDetails(entityId) {
   const url = numeric
     ? `${ESEF_API_BASE}/entities?${query}`
     : `${ESEF_API_BASE}/entities/${encodeURIComponent(id)}`;
-  const { data } = await makeESEFRequest(url, 3);
+  const { data } = await makeESEFRequest(url);
   const record = numeric ? data[0] : data;
   if (!record || (numeric && String(record.id) !== id)) {
     throw new Error(`Entity not found: ${entityId}`);
@@ -397,7 +408,7 @@ async function getFilingFacts(filingId) {
   const filingUrl = `${ESEF_API_BASE}/filings/${filingId}`;
   // Leave time for the JSON download within the caller's request budget.
   const deadline = AbortSignal.timeout(70000);
-  const filingData = await makeESEFRequest(filingUrl, 3);
+  const filingData = await makeESEFRequest(filingUrl);
 
   if (!filingData.data) {
     throw new Error(`Filing not found: ${filingId}`);
@@ -458,7 +469,7 @@ async function getFilingFacts(filingId) {
 async function getFilingValidation(filingId) {
   const url = `${ESEF_API_BASE}/filings/${filingId}?include=validation_messages`;
 
-  const data = await makeESEFRequest(url, 3);
+  const data = await makeESEFRequest(url);
 
   if (!data.data) {
     throw new Error(`Filing not found: ${filingId}`);

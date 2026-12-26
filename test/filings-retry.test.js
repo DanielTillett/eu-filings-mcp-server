@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const timers = require('node:timers/promises');
 const axios = require('axios');
 const {
+  getCompanyByLEI,
   getCompanyFilings,
   getCountryCompanies,
   getFilingValidation,
@@ -44,6 +45,7 @@ test('company lookup recovers from DNS and TLS connection resets without changin
   for (const [request, config] of calls) {
     assert.equal(request, url);
     assert.equal(config.signal, signal);
+    assert.equal(config.timeout, 55000);
   }
 });
 
@@ -76,6 +78,31 @@ test('an expired shared deadline prevents retries', async (t) => {
   });
   await assert.rejects(getCountryCompanies('FR'), /deadline exceeded/);
   assert.equal(get.mock.callCount(), 1);
+});
+
+test('deadline expiry during backoff reports the same error as an expired request', async (t) => {
+  const controller = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => controller.signal);
+  const get = t.mock.method(axios, 'get', async () => {
+    setImmediate(() => controller.abort());
+    throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+  });
+  await assert.rejects(getFilingValidation('7'), {
+    message: 'ESEF API request failed: Request deadline exceeded',
+  });
+  assert.equal(get.mock.callCount(), 1);
+});
+
+test('the supplementary LEI check makes one 30-second request', async (t) => {
+  const get = t.mock.method(axios, 'get', async (url) => {
+    if (url.startsWith('https://api.gleif.org/'))
+      return { data: { data: { attributes: { entity: {} } } } };
+    throw Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+  });
+  const company = await getCompanyByLEI('example');
+  assert.equal(company.has_esef_filings, null);
+  assert.equal(get.mock.callCount(), 2);
+  assert.equal(get.mock.calls[1].arguments[1].timeout, 30000);
 });
 
 for (const [label, failure, message] of [
@@ -124,7 +151,7 @@ test('filing facts recover from a transient metadata failure', async (t) => {
   assert.ok(get.mock.calls[2].arguments[1].signal instanceof AbortSignal);
 });
 
-test('a slow validation handshake can finish within the shared deadline', async (t) => {
+test('validation uses the full 55-second budget for the socket and shared deadline', async (t) => {
   const deadline = new AbortController();
   t.mock.method(AbortSignal, 'timeout', (ms) => {
     assert.equal(ms, 55000);
@@ -133,8 +160,7 @@ test('a slow validation handshake can finish within the shared deadline', async 
   const get = t.mock.method(axios, 'get', async (url, { signal, timeout }) => {
     assert.match(url, /filings\/7\?include=validation_messages$/);
     assert.equal(signal, deadline.signal);
-    // A live TLS handshake took 47 seconds before the first response.
-    if (timeout < 48000) throw Object.assign(new Error('timeout'), { code: 'ECONNABORTED' });
+    assert.equal(timeout, 55000);
     return {
       data: {
         data: filing,
