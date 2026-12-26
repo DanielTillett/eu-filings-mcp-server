@@ -289,11 +289,6 @@ async function testMultiJurisdiction() {
   }
 }
 
-// Add delay between API calls to respect rate limits
-function delay(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 testMultiJurisdiction().catch(error => {
   console.error('Test failed:', error);
   process.exit(1);

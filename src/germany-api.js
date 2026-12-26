@@ -129,71 +129,6 @@ async function getGermanCompanyByLEI(lei) {
 }
 
 /**
- * Get German companies from GLEIF (dynamic, not hardcoded)
- * @param {Object} options - Options
- * @param {number} [options.limit] - Maximum results (default: 50)
- * @param {string} [options.city] - Filter by city
- * @param {string} [options.legal_form] - Filter by legal form (e.g., 'AG', 'SE', 'GmbH')
- * @returns {Promise<Object>} German companies from GLEIF
- */
-async function getGermanCompanies(options = {}) {
-  const { limit = 50, legal_form } = options;
-
-  try {
-    let url = `${GLEIF_API_BASE}/lei-records?filter[entity.legalAddress.country]=DE&filter[entity.status]=ACTIVE&page[size]=${limit}`;
-
-    const response = await axios.get(url, {
-      timeout: 15000,
-      headers: {
-        Accept: 'application/vnd.api+json',
-      },
-    });
-
-    let companies = [];
-
-    if (response.data?.data && Array.isArray(response.data.data)) {
-      companies = response.data.data.map((record) => {
-        const attrs = record.attributes || {};
-        const entity = attrs.entity || {};
-        const legalAddress = entity.legalAddress || {};
-
-        return {
-          lei: attrs.lei,
-          name: entity.legalName?.name || '',
-          legal_form: entity.legalForm?.id || '',
-          city: legalAddress.city || '',
-          postal_code: legalAddress.postalCode || '',
-          status: entity.status || '',
-          source: 'GLEIF',
-        };
-      });
-
-      // Client-side filter for legal form if specified
-      if (legal_form) {
-        const formUpper = legal_form.toUpperCase();
-        companies = companies.filter(
-          (c) =>
-            c.name.toUpperCase().includes(formUpper) ||
-            (c.legal_form && c.legal_form.toUpperCase().includes(formUpper)),
-        );
-      }
-    }
-
-    return {
-      country: 'DE',
-      companies: companies,
-      total_returned: companies.length,
-      total_in_gleif: response.data?.meta?.pagination?.total || 0,
-      filters: { legal_form },
-      source: 'GLEIF API',
-      note: 'Use searchGermanCompaniesByName for name-based search',
-    };
-  } catch (error) {
-    throw new Error(`Failed to get German companies: ${error.message}`);
-  }
-}
-
-/**
  * Get German company filings information
  * Note: Actual filings must be accessed via bundesanzeiger.de manually
  * @param {string} lei - Legal Entity Identifier
@@ -400,7 +335,6 @@ module.exports = {
   searchGermanCompanies,
   searchGermanCompaniesByName,
   getGermanCompanyByLEI,
-  getGermanCompanies,
   getGermanCompanyFilings,
   getDAX40Companies,
 };
