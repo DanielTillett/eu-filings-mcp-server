@@ -4,6 +4,8 @@
 
 Use Node.js 26 or later. Run `npm ci` and `npm test` in this checkout to build and run the offline tests. Start the stdio server with `npm start`.
 
+The filing lists used by `get_company_filings` and `get_country_companies` retry temporary connection failures and HTTP 502, 503 and 504 responses up to twice. The three attempts share a 55-second deadline. Rate limits and other client errors return immediately.
+
 Use the reported XBRL unit when comparing values. A zero tolerance requests exact matches. Time series exclude comparative periods and suppress aggregate trends when dimensions are ambiguous. Check skipped filings before interpreting the results.
 
 

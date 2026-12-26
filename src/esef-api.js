@@ -1,22 +1,44 @@
 const axios = require('axios');
+const timers = require('node:timers/promises');
 
 const ESEF_API_BASE = 'https://filings.xbrl.org/api';
 const GLEIF_API_BASE = 'https://api.gleif.org/api/v1';
 
-/**
- * Make HTTP request to filings.xbrl.org API with proper error handling
- * @param {string} url - API URL to request
- * @returns {Promise<Object>} Response data
- */
-async function makeESEFRequest(url) {
+const transientErrors = new Set([
+  'EAI_AGAIN',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'EPIPE',
+]);
+
+async function fetchESEF(url, attempts) {
+  // Bound DNS, TLS, response time and backoff together, even on a stalled socket.
+  const signal = attempts > 1 ? AbortSignal.timeout(55000) : undefined;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await axios.get(url, {
+        signal,
+        timeout: 30000,
+        headers: {
+          Accept: 'application/vnd.api+json',
+          'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
+        },
+      });
+    } catch (error) {
+      if (signal?.aborted) throw new Error('Request deadline exceeded');
+      const retryable = error.response
+        ? [502, 503, 504].includes(error.response.status)
+        : transientErrors.has(error.code);
+      if (!retryable || attempt >= attempts) throw error;
+      await timers.setTimeout(500 * 2 ** (attempt - 1), undefined, { signal });
+    }
+  }
+}
+
+async function makeESEFRequest(url, attempts = 1) {
   try {
-    const response = await axios.get(url, {
-      timeout: 30000,
-      headers: {
-        Accept: 'application/vnd.api+json',
-        'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
-      },
-    });
+    const response = await fetchESEF(url, attempts);
 
     if (!response.data?.data || typeof response.data.data !== 'object')
       throw new Error('Invalid ESEF response');
@@ -212,7 +234,7 @@ async function getCompanyFilings(leiOrEntityId, options = {}) {
     filter: JSON.stringify(filters),
     include: 'entity',
   });
-  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`);
+  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`, 3);
   if (!Array.isArray(data.data)) throw new Error('Invalid filings response');
   // Parse filings
   const filings = [];
@@ -281,7 +303,7 @@ async function getCountryCompanies(countryCode, options = {}) {
     sort: '-processed',
     include: 'entity',
   });
-  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`);
+  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`, 3);
   if (!Array.isArray(data.data)) throw new Error('Invalid filings response');
 
   // Extract unique entities
