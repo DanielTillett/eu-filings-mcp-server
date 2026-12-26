@@ -100,3 +100,16 @@ test('quarterly and annual observations cannot be compared', () => {
     false,
   );
 });
+
+test('country queries request entity linkage and match the country', async () => {
+  const data = await call('get_country_companies', { country: 'fr', limit: 2 });
+  assert.equal(data.total_found, 1);
+  assert.equal(data.companies[0].entity_id, '42');
+  assert.equal(data.companies[0].country, 'FR');
+});
+
+test('numeric filing IDs resolve through the entity collection', async () => {
+  const result = await call('get_entity_details', { entity_id: '42' });
+  assert.equal(result.lei, 'example');
+  await assert.rejects(call('get_entity_details', { entity_id: '43' }));
+});

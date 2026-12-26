@@ -152,7 +152,7 @@ async function timeSeriesAnalysis(lei, options = {}) {
 
         // Rate limiting
         await new Promise((resolve) => setTimeout(resolve, 200));
-      } catch (error) {
+      } catch {
         skippedFilings.push(filing.filing_id);
         continue;
       }
@@ -170,7 +170,7 @@ async function timeSeriesAnalysis(lei, options = {}) {
     )
       throw new Error('Choose a single XBRL unit in options.unit');
     // Retain the detailed rows while comparing only like-for-like totals.
-    const timeSeriesTable = buildTimeSeriesTable(periodData, analysisOptions);
+    const timeSeriesTable = buildTimeSeriesTable(periodData);
     const series = periodData.map(({ period }) => {
       const rows = timeSeriesTable.filter((r) => r.period === period);
       const totals = rows.filter((r) => r.dimensionCount === 0);
@@ -235,7 +235,7 @@ async function timeSeriesAnalysis(lei, options = {}) {
 /**
  * Build time series table from period data
  */
-function buildTimeSeriesTable(periodData, options) {
+function buildTimeSeriesTable(periodData) {
   const table = [];
 
   periodData.forEach((period) => {

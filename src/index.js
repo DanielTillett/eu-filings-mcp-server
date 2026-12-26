@@ -321,7 +321,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 },
               ],
             };
-          } catch (gleifError) {
+          } catch {
             throw error; // Throw original error
           }
         }

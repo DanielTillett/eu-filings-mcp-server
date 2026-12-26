@@ -156,10 +156,14 @@ async function getCompanyByLEI(lei) {
 
     // Secondary: Check if company has ESEF filings
     try {
-      const esefUrl = `${ESEF_API_BASE}/entities?filter[identifier]=${lei}`;
+      const query = new URLSearchParams({
+        filter: JSON.stringify([{ name: 'identifier', op: 'eq', val: lei }]),
+        'page[size]': '1',
+      });
+      const esefUrl = `${ESEF_API_BASE}/entities?${query}`;
       const esefData = await makeESEFRequest(esefUrl);
 
-      if (esefData.data && esefData.data.length > 0) {
+      if (esefData.data?.[0]?.attributes?.identifier === lei) {
         companyInfo.entity_id = esefData.data[0].id;
         companyInfo.has_esef_filings = true;
       } else {
@@ -270,16 +274,22 @@ async function getCompanyFilings(leiOrEntityId, options = {}) {
 async function getCountryCompanies(countryCode, options = {}) {
   const { limit = 100 } = options;
 
-  // Get recent filings from the country
-  const url = `${ESEF_API_BASE}/filings?filter[country]=${countryCode.toUpperCase()}&page[size]=${limit}&sort=-processed`;
-
-  const data = await makeESEFRequest(url);
+  const country = countryCode.toUpperCase();
+  const query = new URLSearchParams({
+    filter: JSON.stringify([{ name: 'country', op: 'eq', val: country }]),
+    'page[size]': String(limit),
+    sort: '-processed',
+    include: 'entity',
+  });
+  const data = await makeESEFRequest(`${ESEF_API_BASE}/filings?${query}`);
+  if (!Array.isArray(data.data)) throw new Error('Invalid filings response');
 
   // Extract unique entities
   const entities = new Map();
 
   if (data.data && Array.isArray(data.data)) {
     for (const filing of data.data) {
+      if (filing.attributes?.country !== country) continue;
       // Entity is in relationships.entity.links.related
       const entityLink = filing.relationships?.entity?.links?.related;
       if (!entityLink && !filing.relationships?.entity?.data?.id) continue;
@@ -320,15 +330,22 @@ async function getCountryCompanies(countryCode, options = {}) {
  * @returns {Promise<Object>} Entity details
  */
 async function getEntityDetails(entityId) {
-  const url = `${ESEF_API_BASE}/entities/${entityId}`;
-
-  const data = await makeESEFRequest(url);
-
-  if (!data.data) {
+  // Resource URLs use an LEI, while filings reference a numeric JSON:API id.
+  const id = String(entityId);
+  const numeric = /^\d+$/.test(id) && id.length < 20;
+  const query = new URLSearchParams({
+    filter: JSON.stringify([{ name: 'id', op: 'eq', val: Number(id) }]),
+    'page[size]': '1',
+  });
+  const url = numeric
+    ? `${ESEF_API_BASE}/entities?${query}`
+    : `${ESEF_API_BASE}/entities/${encodeURIComponent(id)}`;
+  const { data } = await makeESEFRequest(url);
+  const record = numeric ? data[0] : data;
+  if (!record || (numeric && String(record.id) !== id)) {
     throw new Error(`Entity not found: ${entityId}`);
   }
-
-  const attrs = data.data.attributes || {};
+  const attrs = record.attributes || {};
 
   return {
     entity_id: entityId,
@@ -622,7 +639,7 @@ async function searchFactsByValue(
 
         // Rate limiting
         await new Promise((resolve) => setTimeout(resolve, 200));
-      } catch (error) {
+      } catch {
         skippedFilings.push(filing.filing_id);
         continue;
       }

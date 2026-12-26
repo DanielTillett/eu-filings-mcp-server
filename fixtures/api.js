@@ -2,15 +2,24 @@ const axios = require('axios');
 axios.defaults.adapter = async (config) => {
   const url = new URL(config.url);
   let data;
-  if (url.pathname === '/api/filings') {
+  if (url.pathname === '/api/entities') {
+    const [filter] = JSON.parse(url.searchParams.get('filter'));
+    if (filter.name !== 'id' || filter.op !== 'eq' || typeof filter.val !== 'number')
+      throw new Error('Invalid entity lookup');
+    data = { data: [{ id: '42', attributes: { identifier: 'example', name: 'Fixture' } }] };
+  } else if (url.pathname === '/api/filings') {
     const filters = JSON.parse(url.searchParams.get('filter'));
-    if (!filters.some((f) => f.name === 'entity.id' && f.val === '42'))
+    if (
+      !filters.some((f) => f.name === 'entity.id' && f.val === '42') &&
+      !(filters.some((f) => f.name === 'country' && f.op === 'eq' && f.val === 'FR') &&
+        url.searchParams.get('include') === 'entity')
+    )
       throw new Error('Missing entity filter');
     data = {
       data: [
         {
           id: '7',
-          attributes: { period_end: '2024-12-31' },
+          attributes: { country: 'FR', period_end: '2024-12-31' },
           relationships: { entity: { data: { id: '42' } } },
         },
         {

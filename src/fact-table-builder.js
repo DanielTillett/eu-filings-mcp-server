@@ -160,11 +160,7 @@ async function buildFactTable(
     const limitedFacts = enrichedFacts.slice(0, tableOptions.maxRows);
 
     // 8. Generate business intelligence summary
-    const summary = generateFactTableSummary(
-      enrichedFacts,
-      targetValue,
-      tolerance,
-    );
+    const summary = generateFactTableSummary(enrichedFacts);
 
     return {
       company: lei,
@@ -194,7 +190,7 @@ async function buildFactTable(
 /**
  * Generate comprehensive summary statistics
  */
-function generateFactTableSummary(facts, targetValue, tolerance) {
+function generateFactTableSummary(facts) {
   if (!facts || facts.length === 0) {
     return {
       totalFacts: 0,
@@ -210,7 +206,7 @@ function generateFactTableSummary(facts, targetValue, tolerance) {
     exactMatches: facts.filter((f) => f.exactMatch).length,
 
     conceptTypes: [...new Set(facts.map((f) => f.concept))],
-    uniqueConcepts: [...new Set(facts.map((f) => f.concept))].length,
+    uniqueConcepts: new Set(facts.map((f) => f.concept)).size,
 
     factsWithGeography: facts.filter((f) => f.hasGeographicDimension).length,
     factsWithSegments: facts.filter((f) => f.hasSegmentDimension).length,

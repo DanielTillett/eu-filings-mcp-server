@@ -226,7 +226,7 @@ async function getUKCompanyAccounts(companyNumber, options = {}) {
   let companyInfo = null;
   try {
     companyInfo = await getUKCompanyProfile(companyNumber);
-  } catch (e) {
+  } catch {
     // Continue without company info
   }
 
