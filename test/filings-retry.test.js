@@ -81,6 +81,7 @@ test('an expired shared deadline prevents retries', async (t) => {
 for (const [label, failure, message] of [
   ['rate limits', { response: { status: 429 } }, /Rate limit/],
   ['missing resources', { response: { status: 404 } }, /Resource not found/],
+  ['unrelated cancellations', { code: 'ERR_CANCELED' }, /Request failed/],
   ['certificate errors', { code: 'CERT_HAS_EXPIRED' }, /Request failed/],
 ]) {
   test(`does not retry ${label}`, async (t) => {
@@ -121,4 +122,30 @@ test('filing facts recover from a transient metadata failure', async (t) => {
   assert.equal(result.country, 'FR');
   assert.equal(get.mock.callCount(), 3);
   assert.ok(get.mock.calls[2].arguments[1].signal instanceof AbortSignal);
+});
+
+test('a slow validation handshake can finish within the shared deadline', async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    assert.equal(ms, 55000);
+    return deadline.signal;
+  });
+  const get = t.mock.method(axios, 'get', async (url, { signal, timeout }) => {
+    assert.match(url, /filings\/7\?include=validation_messages$/);
+    assert.equal(signal, deadline.signal);
+    // A live TLS handshake took 47 seconds before the first response.
+    if (timeout < 48000) throw Object.assign(new Error('timeout'), { code: 'ECONNABORTED' });
+    return {
+      data: {
+        data: filing,
+        included: [
+          { id: '1', type: 'validation_message', attributes: { text: 'Example' } },
+        ],
+      },
+    };
+  });
+  t.mock.method(timers, 'setTimeout', async () => {});
+  const result = await getFilingValidation('7');
+  assert.equal(get.mock.callCount(), 1);
+  assert.equal(result.validation_messages[0].text, 'Example');
 });

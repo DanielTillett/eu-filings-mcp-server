@@ -14,12 +14,15 @@ const transientErrors = new Set([
 
 async function fetchESEF(url, attempts) {
   // Bound DNS, TLS, response time and backoff together, even on a stalled socket.
-  const signal = attempts > 1 ? AbortSignal.timeout(55000) : undefined;
+  // A shorter socket timeout can discard a slow TLS handshake and leave too
+  // little time to complete another one before the shared deadline.
+  const timeout = attempts > 1 ? 55000 : 30000;
+  const signal = attempts > 1 ? AbortSignal.timeout(timeout) : undefined;
   for (let attempt = 1; ; attempt++) {
     try {
       return await axios.get(url, {
         signal,
-        timeout: 30000,
+        timeout,
         headers: {
           Accept: 'application/vnd.api+json',
           'User-Agent': 'EU-Filings-MCP-Server/0.0.1',

@@ -2,7 +2,7 @@
 
 Find companies by name or legal entity identifier and retrieve filing histories and XBRL facts.
 
-The two ESEF list calls retry temporary failures up to twice within 55 seconds. A timeout means that the provider did not return a usable result. UK Companies House queries require a separate key.
+ESEF filing lists, entity details, validation messages and filing metadata share a 55-second limit per lookup. A slow connection can use the full time. If a temporary failure occurs earlier, the server retries up to twice within that limit. A timeout means that the provider did not return a usable result. UK Companies House queries require a separate key.
 
 ## Connect a client
 
