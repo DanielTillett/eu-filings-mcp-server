@@ -83,6 +83,10 @@ async function searchCompanies(query, options = {}) {
       },
     });
 
+    if (!Array.isArray(response.data?.data) ||
+        (!response.data.data.length && response.data.meta?.pagination?.total > 0)) {
+      throw new Error('Missing or incomplete GLEIF result page');
+    }
     const companies = [];
 
     if (response.data?.data && Array.isArray(response.data.data)) {
@@ -341,8 +345,10 @@ async function getCountryCompanies(countryCode, options = {}) {
     country: countryCode.toUpperCase(),
     companies: Array.from(entities.values()),
     total_found: entities.size,
+    filings_checked: data.data.length,
+    partial: Boolean(data.links?.next) || data.data.length >= limit,
     source: 'ESEF filings.xbrl.org',
-    note: 'Companies are identified by entity_id. Use get_entity_details for more information.',
+    note: 'Distinct issuers in one page of filings, ordered by processing date. The limit applies to filings, not companies.',
   };
 }
 
@@ -362,7 +368,7 @@ async function getEntityDetails(entityId) {
   const url = numeric
     ? `${ESEF_API_BASE}/entities?${query}`
     : `${ESEF_API_BASE}/entities/${encodeURIComponent(id)}`;
-  const { data } = await makeESEFRequest(url);
+  const { data } = await makeESEFRequest(url, 3);
   const record = numeric ? data[0] : data;
   if (!record || (numeric && String(record.id) !== id)) {
     throw new Error(`Entity not found: ${entityId}`);
@@ -386,7 +392,9 @@ async function getEntityDetails(entityId) {
 async function getFilingFacts(filingId) {
   // Get filing details first
   const filingUrl = `${ESEF_API_BASE}/filings/${filingId}`;
-  const filingData = await makeESEFRequest(filingUrl);
+  // Leave time for the JSON download within the caller's request budget.
+  const deadline = AbortSignal.timeout(70000);
+  const filingData = await makeESEFRequest(filingUrl, 3);
 
   if (!filingData.data) {
     throw new Error(`Filing not found: ${filingId}`);
@@ -401,6 +409,7 @@ async function getFilingFacts(filingId) {
     try {
       const fullJsonUrl = new URL(attrs.json_url, FILINGS_BASE).href;
       const jsonResponse = await axios.get(fullJsonUrl, {
+        signal: deadline,
         timeout: 60000,
         headers: {
           Accept: 'application/json',
@@ -446,7 +455,7 @@ async function getFilingFacts(filingId) {
 async function getFilingValidation(filingId) {
   const url = `${ESEF_API_BASE}/filings/${filingId}?include=validation_messages`;
 
-  const data = await makeESEFRequest(url);
+  const data = await makeESEFRequest(url, 3);
 
   if (!data.data) {
     throw new Error(`Filing not found: ${filingId}`);

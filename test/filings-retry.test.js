@@ -5,6 +5,9 @@ const axios = require('axios');
 const {
   getCompanyFilings,
   getCountryCompanies,
+  getFilingValidation,
+  getFilingFacts,
+  getEntityDetails,
 } = require('../build/esef-api.js');
 
 const filing = {
@@ -13,12 +16,12 @@ const filing = {
   relationships: { entity: { data: { id: '42' } } },
 };
 
-function simulate(t, failures) {
+function simulate(t, failures, data = [filing]) {
   const wait = t.mock.method(timers, 'setTimeout', async () => {});
   const get = t.mock.method(axios, 'get', async () => {
     const failure = failures.shift();
     if (failure) throw Object.assign(new Error('Request failed'), failure);
-    return { data: { data: [filing] } };
+    return { data: { data } };
   });
   return { get, wait };
 }
@@ -91,4 +94,31 @@ test('invalid data is not treated as a transport failure', async (t) => {
   const get = t.mock.method(axios, 'get', async () => ({ data: '<html>' }));
   await assert.rejects(getCompanyFilings('42'), /Invalid ESEF response/);
   assert.equal(get.mock.callCount(), 1);
+});
+
+test('filing validation retries a timeout within the request deadline', async (t) => {
+  const { get, wait } = simulate(t, [{ code: 'ECONNABORTED' }], filing);
+  const result = await getFilingValidation('7');
+  assert.equal(result.country, 'FR');
+  assert.equal(get.mock.callCount(), 2);
+  assert.equal(wait.mock.callCount(), 1);
+});
+
+test('entity details retry a transient gateway failure', async (t) => {
+  const { get } = simulate(t, [{ response: { status: 504 } }], [
+    { id: '2047', attributes: { name: 'Example' } },
+  ]);
+  const result = await getEntityDetails('2047');
+  assert.equal(result.name, 'Example');
+  assert.equal(get.mock.callCount(), 2);
+});
+
+test('filing facts recover from a transient metadata failure', async (t) => {
+  const { get } = simulate(t, [{ code: 'ECONNRESET' }], {
+    ...filing, attributes: { ...filing.attributes, json_url: '/example.json' },
+  });
+  const result = await getFilingFacts('7');
+  assert.equal(result.country, 'FR');
+  assert.equal(get.mock.callCount(), 3);
+  assert.ok(get.mock.calls[2].arguments[1].signal instanceof AbortSignal);
 });
