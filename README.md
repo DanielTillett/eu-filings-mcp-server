@@ -1,17 +1,88 @@
-# Unofficial European Financial Filings MCP Server
+# Unofficial EU Filings MCP server
 
-## BioClaw setup
+Find companies by name or legal entity identifier and retrieve filing histories and XBRL facts.
 
-Use Node.js 26 or later. Run `npm ci` and `npm test` in this checkout to build and run the offline tests. Start the stdio server with `npm start`.
+The two ESEF list calls retry temporary failures up to twice within 55 seconds. A timeout means that the provider did not return a usable result. UK Companies House queries require a separate key.
 
-The filing lists used by `get_company_filings` and `get_country_companies` retry temporary connection failures and HTTP 502, 503 and 504 responses up to twice. The three attempts share a 55-second deadline. Rate limits and other client errors return immediately.
+## Connect a client
 
-Use the reported XBRL unit when comparing values. A zero tolerance requests exact matches. Time series exclude comparative periods and suppress aggregate trends when dimensions are ambiguous. Check skipped filings before interpreting the results.
+Use Node.js 26 or later. Run these commands in the repository directory.
 
+```sh
+npm ci
+npm test
+```
 
-A Model Context Protocol (MCP) server providing access to European company data and financial filings.
+Replace `/absolute/path/to` with the directory that contains your checkout. Add this entry to your client’s Model Context Protocol (MCP) configuration. The client starts the server over standard input and output.
 
-## Data Sources
+```json
+{
+  "mcpServers": {
+    "eu_filings": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/eu-filings-mcp-server/build/index.js"
+      ]
+    }
+  }
+}
+```
+
+## Try a request
+
+Select `eu-filings` in your MCP client. Pass this JSON as the tool arguments.
+
+```json
+{
+  "method": "search_companies",
+  "query": "Siemens",
+  "limit": 1
+}
+```
+
+## Use with BioClaw
+
+Set `EU_FILINGS_MCP_SERVER_PATH` in BioClaw’s `.env` to the absolute path of this checkout. Run `npm run test:healthcare` from BioClaw to check the [whole suite](https://github.com/DanielTillett/bioclaw/blob/main/docs/servers.md). Prepare the other servers in the suite first.
+
+## Operation reference
+
+The server exposes 1 tool and 21 operations.
+
+### `eu-filings`
+
+Pass one of these values in `method`. Use `tools/list` to check the input schema. Each row shows the other fields in one example request. A dash means the example used only `method`.
+
+| Method | Example fields |
+| --- | --- |
+| `search_companies` | `query`, `limit` |
+| `get_company_by_lei` | `lei` |
+| `get_company_filings` | `entity_id`, `limit` |
+| `get_country_companies` | `country`, `limit` |
+| `get_entity_details` | `entity_id` |
+| `get_filing_facts` | `filing_id` |
+| `get_filing_validation` | `filing_id` |
+| `filter_filings` | `filings`, `max_errors` |
+| `get_dax40_companies` | — |
+| `search_swiss_companies` | `query`, `limit` |
+| `get_swiss_company_info` | `lei` |
+| `get_six_listed_companies` | — |
+| `search_uk_companies` | `query`, `limit` |
+| `get_uk_company_profile` | `company_number` |
+| `get_uk_company_filings` | `company_number`, `limit` |
+| `get_uk_company_accounts` | `company_number` |
+| `get_ftse100_companies` | — |
+| `get_dimensional_facts` | `entity_id`, `filing_id`, `search_criteria` |
+| `build_fact_table` | `entity_id`, `filing_id`, `target_value`, `tolerance` |
+| `search_facts_by_value` | `entity_id`, `target_value` |
+| `time_series_analysis` | `entity_id`, `options` |
+
+## Follow a filing
+
+Call `get_country_companies` with `{"country":"FR","limit":1}` and the method name. Copy the returned `entity_id` into `get_company_filings` or `get_entity_details`. Use the filing ID for a validation request. A legal entity identifier (LEI), an entity ID and a filing ID identify different records.
+
+Compare XBRL facts only when the reported units and periods agree. A tolerance of zero requests exact matches. Check `skippedFilings` before using a total. If you use Companies House directly, set `UK_COMPANIES_HOUSE_API_KEY` in the server environment.
+
+## Data sources
 
 | Source | Coverage | Data |
 |--------|----------|------|
@@ -20,29 +91,7 @@ A Model Context Protocol (MCP) server providing access to European company data 
 | **UK Companies House** | 5M+ UK companies | Filing history, annual accounts |
 | **Curated Lists** | DAX40, SIX, FTSE100 | Major index companies |
 
-## Usage
-
-```json
-{
-  "mcpServers": {
-    "eu-filings": {
-      "command": "node",
-      "args": ["/path/to/eu-filings-mcp-server/build/index.js"],
-      "env": {
-        "UK_COMPANIES_HOUSE_API_KEY": "your_api_key_here"
-      }
-    }
-  }
-}
-```
-
-### Environment Variables
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `UK_COMPANIES_HOUSE_API_KEY` | For UK methods | Free API key from [Companies House](https://developer.company-information.service.gov.uk/) |
-
-## API Methods
+## API methods
 
 ### Company Search (GLEIF - All EU)
 
@@ -184,48 +233,6 @@ SIX (Switzerland):
   "method": "get_swiss_company_info",
   "lei": "549300U41AUUVOAAOB37"
 }
-```
-
-## All Available Methods
-
-| Method | Description | Data Source |
-|--------|-------------|-------------|
-| `search_companies` | Search companies by name | GLEIF |
-| `get_company_by_lei` | Get company by LEI | GLEIF |
-| `get_country_companies` | Get companies with ESEF filings | ESEF |
-| `get_company_filings` | Get filing history | ESEF |
-| `get_entity_details` | Get entity details | ESEF |
-| `get_filing_facts` | Extract XBRL data | ESEF |
-| `get_filing_validation` | Get validation messages | ESEF |
-| `filter_filings` | Filter filing results | ESEF |
-| `get_dax40_companies` | DAX 40 companies | Curated |
-| `search_swiss_companies` | Search Swiss companies | GLEIF |
-| `get_swiss_company_info` | Swiss company details | GLEIF |
-| `get_six_listed_companies` | SIX listed companies | Curated |
-| `search_uk_companies` | Search UK companies | UK Companies House |
-| `get_uk_company_profile` | UK company profile | UK Companies House |
-| `get_uk_company_filings` | UK filing history | UK Companies House |
-| `get_uk_company_accounts` | UK annual accounts | UK Companies House |
-| `get_ftse100_companies` | FTSE 100 companies | Curated |
-| `get_dimensional_facts` | Dimensional XBRL facts | ESEF |
-| `build_fact_table` | Build fact table | ESEF |
-| `search_facts_by_value` | Search facts by value | ESEF |
-| `time_series_analysis` | Time series analysis | ESEF |
-
-## Example: Get French Company Financials
-
-```javascript
-// 1. Get French companies with filings
-{ "method": "get_country_companies", "country": "FR", "limit": 5 }
-
-// 2. Get company details
-{ "method": "get_entity_details", "entity_id": "969500YG7U0UQDEHBD60" }
-
-// 3. Get filings
-{ "method": "get_company_filings", "lei": "969500YG7U0UQDEHBD60" }
-
-// 4. Extract XBRL financial data
-{ "method": "get_filing_facts", "filing_id": "23209" }
 ```
 
 ## Limitations
