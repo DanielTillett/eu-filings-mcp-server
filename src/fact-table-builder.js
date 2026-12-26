@@ -3,7 +3,7 @@ const {
   findDimensionalFacts,
   classifyIFRSFact,
 } = require('./xbrl-parser.js');
-const { getCompanyFilings } = require('./esef-api.js');
+const { getCompanyFilings, makeESEFRequest } = require('./esef-api.js');
 
 /**
  * Build comprehensive fact table around target value
@@ -47,13 +47,8 @@ async function buildFactTable(
     }
 
     // 2. Get filing details to access XBRL data
-    const axios = require('axios');
     const filingUrl = `https://filings.xbrl.org/api/filings/${targetFilingId}`;
-    const filingResponse = await axios.get(filingUrl, {
-      headers: { Accept: 'application/vnd.api+json' },
-    });
-
-    const filingAttrs = filingResponse.data.data.attributes;
+    const filingAttrs = (await makeESEFRequest(filingUrl)).data.attributes;
 
     if (!filingAttrs.json_url) {
       return {

@@ -1,3 +1,4 @@
+const { callSignal } = require('./call-scope.js');
 const axios = require('axios');
 
 /**
@@ -25,6 +26,7 @@ async function searchGermanCompaniesByName(companyName, options = {}) {
     const searchUrl = `${GLEIF_API_BASE}/lei-records?filter[entity.legalAddress.country]=DE&filter[entity.legalName]=${encodeURIComponent(companyName)}&page[size]=${limit}`;
 
     const response = await axios.get(searchUrl, {
+      signal: callSignal(),
       timeout: 15000,
       headers: {
         Accept: 'application/vnd.api+json',
@@ -78,6 +80,7 @@ async function getGermanCompanyByLEI(lei) {
     const gleifUrl = `${GLEIF_API_BASE}/lei-records/${lei}`;
 
     const response = await axios.get(gleifUrl, {
+      signal: callSignal(),
       timeout: 10000,
       headers: {
         Accept: 'application/vnd.api+json',

@@ -1,3 +1,4 @@
+const { callSignal } = require('./call-scope.js');
 const axios = require('axios');
 
 /**
@@ -49,7 +50,7 @@ async function makeUKRequest(endpoint, params = {}) {
   }
 
   try {
-    const response = await axios.get(url, config);
+    const response = await axios.get(url, { ...config, signal: callSignal(config.signal) });
     return response.data;
   } catch (error) {
     if (error.response?.status === 401) {

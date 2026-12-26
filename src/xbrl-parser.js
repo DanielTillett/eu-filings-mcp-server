@@ -1,3 +1,4 @@
+const { callSignal } = require('./call-scope.js');
 const axios = require('axios');
 const cheerio = require('cheerio');
 
@@ -366,6 +367,7 @@ function parseInlineXBRL(xhtml) {
 async function downloadAndParseXBRL(url, format = 'json') {
   try {
     const response = await axios.get(url, {
+      signal: callSignal(),
       timeout: 60000,
       headers: {
         Accept:

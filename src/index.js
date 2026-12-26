@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+const { calls } = require('./call-scope.js');
 
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const {
@@ -246,8 +247,14 @@ const validate = new AjvJsonSchemaValidator().getValidator(
   catalogue.tools[0].inputSchema,
 );
 server.setRequestHandler(ListToolsRequestSchema, async () => catalogue);
+// Share one deadline across metadata, documents and pauses between filings.
+const analyses = new Set(['get_dimensional_facts', 'build_fact_table', 'search_facts_by_value', 'time_series_analysis']);
+function analysisSignal(caller, method) {
+  return analyses.has(method) ? AbortSignal.any([caller, AbortSignal.timeout(70000)]) : caller;
+}
+
 // Handle tool calls
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, async (request, extra) => calls.run(analysisSignal(extra.signal, request.params.arguments?.method), async () => {
   const { name, arguments: args = {} } = request.params;
 
   if (name !== 'eu-filings') {
@@ -338,6 +345,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
 
         const results = await getCompanyFilings(identifier, {
+          standalone: true,
           startDate: start_date,
           endDate: end_date,
           country,
@@ -741,7 +749,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         throw new Error(`Unknown method: ${method}`);
     }
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const timedOut = !extra.signal.aborted && calls.getStore()?.aborted;
+    const errorMessage = timedOut
+      ? 'Filing analysis exceeded its 70 second deadline. Try fewer filings or periods.'
+      : error instanceof Error ? error.message : String(error);
     return {
       content: [
         {
@@ -752,7 +763,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       isError: true,
     };
   }
-});
+}));
 
 // Start the server
 async function main() {

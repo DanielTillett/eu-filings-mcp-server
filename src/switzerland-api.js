@@ -1,3 +1,4 @@
+const { callSignal } = require('./call-scope.js');
 const axios = require('axios');
 
 const GLEIF_API_BASE = 'https://api.gleif.org/api/v1';
@@ -22,6 +23,7 @@ async function searchSwissCompanies(query, options = {}) {
     });
 
     const response = await axios.get(`${gleifUrl}?${params}`, {
+      signal: callSignal(),
       timeout: 15000,
       headers: {
         Accept: 'application/vnd.api+json',
@@ -71,6 +73,7 @@ async function getSwissCompanyInfo(identifier) {
       // Lookup by LEI
       const gleifUrl = `${GLEIF_API_BASE}/lei-records/${identifier}`;
       const response = await axios.get(gleifUrl, {
+        signal: callSignal(),
         timeout: 15000,
         headers: { Accept: 'application/vnd.api+json' },
       });

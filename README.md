@@ -2,7 +2,9 @@
 
 Find companies by name or legal entity identifier and retrieve filing histories and XBRL facts.
 
-ESEF filing lists, entity details, validation messages and filing metadata share a 55-second limit per lookup. A slow connection can use the full time. If a temporary failure occurs earlier, the server retries up to twice within that limit. The optional filings check during a company lookup by LEI makes one request with a 30-second timeout. UK Companies House queries require a separate key.
+Country, entity and filing validation lookups allow 55 seconds per attempt and 115 seconds in total, including retry delays. Set the MCP client timeout to at least 120 seconds. The server retries temporary failures up to twice.
+
+Filing lists and filing metadata keep a 55-second total limit to leave time for other steps. The optional filings check during a company lookup by LEI makes one request with a 30-second timeout. UK Companies House queries require a separate key.
 
 ## Connect a client
 

@@ -1,4 +1,6 @@
-const { getCompanyFilings } = require('./esef-api.js');
+const timers = require('node:timers/promises');
+const { callSignal } = require('./call-scope.js');
+const { getCompanyFilings, makeESEFRequest } = require('./esef-api.js');
 const {
   downloadAndParseXBRL,
   findDimensionalFacts,
@@ -8,7 +10,6 @@ const {
   extractGeographyFromDimensions,
   extractSegmentFromDimensions,
 } = require('./fact-table-builder.js');
-const axios = require('axios');
 
 /**
  * Perform time-series dimensional analysis across multiple periods
@@ -62,11 +63,7 @@ async function timeSeriesAnalysis(lei, options = {}) {
       try {
         // Get filing details
         const filingUrl = `https://filings.xbrl.org/api/filings/${filing.filing_id}`;
-        const filingResponse = await axios.get(filingUrl, {
-          headers: { Accept: 'application/vnd.api+json' },
-        });
-
-        const filingAttrs = filingResponse.data.data.attributes;
+        const filingAttrs = (await makeESEFRequest(filingUrl)).data.attributes;
 
         if (!filingAttrs.json_url) {
           skippedFilings.push(filing.filing_id);
@@ -151,8 +148,9 @@ async function timeSeriesAnalysis(lei, options = {}) {
         }
 
         // Rate limiting
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await timers.setTimeout(200, undefined, { signal: callSignal() });
       } catch {
+        callSignal();
         skippedFilings.push(filing.filing_id);
         continue;
       }
@@ -228,6 +226,7 @@ async function timeSeriesAnalysis(lei, options = {}) {
       source: 'ESEF Time-Series Dimensional Analysis',
     };
   } catch (error) {
+    callSignal();
     throw new Error(`Time-series analysis failed: ${error.message}`);
   }
 }
