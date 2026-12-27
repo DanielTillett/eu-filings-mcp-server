@@ -375,3 +375,134 @@ test("a filing lookup inside a larger analysis keeps a single pending request", 
   reads[0].resolve({ data: { data: [filing] } });
   await result;
 });
+
+test("filing validation prefers another address without changing the TLS hostname", async (t) => {
+  const dns = require("node:dns");
+  const answers = [
+    { address: "192.0.2.1", family: 4 },
+    { address: "2001:db8::1", family: 6 },
+    { address: "192.0.2.2", family: 4 },
+  ];
+  t.mock.method(dns, "lookup", (host, options, cb) => {
+    assert.equal(host, "filings.xbrl.org");
+    assert.equal(options.all, true);
+    cb(null, [...answers]);
+  });
+  const { get } = simulate(t, [{ code: "ECONNRESET" }], filing);
+  await getFilingValidation("7");
+  const configs = get.mock.calls.map(({ arguments: [url, config] }) => {
+    assert.equal(new URL(url).hostname, "filings.xbrl.org");
+    return config;
+  });
+  const resolve = config => new Promise((resolve, reject) => {
+    config.lookup("filings.xbrl.org", { all: true }, (error, rows) =>
+      error ? reject(error) : resolve(rows));
+  });
+  assert.deepEqual(await resolve(configs[0]), answers);
+  assert.deepEqual(await resolve(configs[1]), [answers[2], answers[1], answers[0]]);
+});
+
+test("the last validation read can use time saved by early resets", async (t) => {
+  const { get } = simulate(t, [{ code: "ECONNRESET" }, { code: "ETIMEDOUT" }], filing);
+  const caller = new AbortController();
+  const { calls } = require("../build/call-scope.js");
+  await calls.run(caller.signal, () => getFilingValidation("7"));
+  const configs = get.mock.calls.map(c => c.arguments[1]);
+  assert.deepEqual(configs.map(c => c.timeout), [55000, 55000, 115000]);
+  caller.abort();
+  assert.ok(configs[2].signal.aborted);
+});
+
+test("a slow country backup can finish after 55 seconds without extending the deadline", async (t) => {
+  const deadline = new AbortController();
+  const first = new AbortController();
+  const durations = [];
+  t.mock.method(AbortSignal, "timeout", ms => {
+    durations.push(ms);
+    return ms === 115000 ? deadline.signal : first.signal;
+  });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const reads = pendingReads(t);
+  const result = getCountryCompanies("FR", { limit: 1 });
+  now = 25000;
+  t.mock.timers.tick(25000);
+  await timers.setImmediate();
+  assert.equal(reads.length, 2);
+  now = 55000;
+  t.mock.timers.tick(30000);
+  first.abort();
+  await timers.setImmediate();
+  t.mock.timers.tick(1);
+  await timers.setImmediate();
+  assert.equal(reads.length, 3);
+  now = 85000;
+  t.mock.timers.tick(30000);
+  assert.equal(reads[1].signal.aborted, false);
+  assert.deepEqual(durations, [115000, 55000]);
+  reads[1].resolve({ data: { data: [filing] } });
+  assert.equal((await result).companies[0].entity_id, "42");
+  assert.equal(reads[2].signal.aborted, true);
+});
+
+test("the shared country lookup deadline still cancels both pending reads", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", ms =>
+    ms === 115000 ? deadline.signal : new AbortController().signal);
+  const reads = pendingReads(t);
+  const result = getCountryCompanies("FR");
+  t.mock.timers.tick(25000);
+  await timers.setImmediate();
+  deadline.abort();
+  await assert.rejects(result, /deadline exceeded/);
+  assert.equal(reads.length, 2);
+  assert.ok(reads.every(r => r.signal.aborted));
+});
+
+for (const [name, lookup, data, code] of [
+  ["company filings", () => getCompanyFilings("42", { standalone: true }), [filing], "ECONNRESET"],
+  ["country companies", () => getCountryCompanies("FR"), [filing], "ETIMEDOUT"],
+  ["entity details", () => getEntityDetails("42"), [{ id: "42", attributes: {} }], "ECONNRESET"],
+]) {
+  test(name + " saves a fresh connection for recovery after two quick failures", async (t) => {
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    const { get, wait } = simulate(t, [{ code }, { code }], data);
+    wait.mock.mockImplementation(async delay => { now += delay; });
+    await lookup();
+    const requests = get.mock.calls.map(c => c.arguments);
+    assert.equal(requests.length, 3);
+    assert.deepEqual(wait.mock.calls.map(c => c.arguments[0]), [500, 34500]);
+    for (const [url, config] of requests.slice(1)) {
+      assert.equal(url, requests[0][0]);
+      assert.equal(config.httpsAgent, false);
+      assert.equal(config.lookup, requests[0][1].lookup);
+    }
+  });
+}
+
+test("slow requests count towards the final retry delay", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { get, wait } = simulate(t, [{ code: "ECONNRESET" }, { code: "ETIMEDOUT" }]);
+  wait.mock.mockImplementationOnce(async () => { now = 42000; });
+  await getCountryCompanies("FR");
+  assert.equal(get.mock.callCount(), 3);
+  assert.deepEqual(wait.mock.calls.map(c => c.arguments[0]), [500, 1000]);
+});
+
+test("an explicit retry window stops further gateway requests", async (t) => {
+  const { get, wait } = simulate(t, [{ response: { status: 503, headers: { "retry-after": "90" } } }]);
+  await assert.rejects(getCountryCompanies("FR"), /Request failed/);
+  assert.equal(get.mock.callCount(), 1);
+  assert.equal(wait.mock.callCount(), 0);
+});
+
+test("cancelling the final wait prevents a third request", async (t) => {
+  const { calls } = require("../build/call-scope.js");
+  const caller = new AbortController();
+  const { get, wait } = simulate(t, [{ code: "ECONNRESET" }, { code: "ECONNRESET" }]);
+  wait.mock.mockImplementationOnce(async () => caller.abort(new Error("Stop lookup")), 1);
+  await assert.rejects(calls.run(caller.signal, () => getCountryCompanies("FR")), /Stop lookup/);
+  assert.equal(get.mock.callCount(), 2);
+});

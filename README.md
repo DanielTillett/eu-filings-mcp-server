@@ -2,9 +2,11 @@
 
 Find companies by name or legal entity identifier and retrieve filing histories and XBRL facts.
 
-Set the MCP client timeout to at least 120 seconds. Standalone country, entity, filing validation and company filing lookups by entity ID allow 55 seconds per attempt and 115 seconds in total, including retry delays.
+Set the MCP client timeout to at least 120 seconds. Standalone country, entity, filing validation and company filing lookups by entity ID allow 115 seconds in total, including retry delays. The first attempt and sequential retries allow 55 seconds each. A backup read running alongside another request and the final attempt can use the remaining time.
 
-If a read is still pending after 25 seconds, the server can start a second read. Each lookup allows at most two concurrent requests and three attempts in total. Once a request succeeds, the server cancels any other pending request. Rate limits and permanent errors stop retries.
+If a read is still pending after 25 seconds, the server can start a second read. When DNS returns multiple addresses in the same address family, the next connection prefers a different one. TLS still verifies the original hostname. Each lookup allows at most two concurrent requests and three attempts in total. Once a request succeeds, the server cancels any other pending request. Rate limits, explicit retry instructions and permanent errors stop retries.
+
+Retries use fresh connections by default so that DNS can select another address. If two attempts fail and no read remains active, the last attempt waits until at least 35 seconds from the start of the lookup. Slow requests count towards this wait.
 
 Filing lists within multi-step calls, filing lists by LEI and filing metadata keep a 55-second total limit to leave time for other steps. The optional filings check during a company lookup by LEI makes one request with a 30-second timeout. UK Companies House queries require a separate key.
 

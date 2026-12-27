@@ -1,5 +1,6 @@
 const { callSignal } = require('./call-scope.js');
 const axios = require('axios');
+const dns = require('node:dns');
 const timers = require('node:timers/promises');
 
 const ESEF_API_BASE = 'https://filings.xbrl.org/api';
@@ -26,24 +27,50 @@ const standaloneLookup = {
   ...filingLookup,
   lookupBudgetMs: 115000,
   overlapAfterMs: 25000,
+  finalRetryAfterMs: 35000,
 };
 const supplementaryLookup = { maxAttempts: 1, requestTimeoutMs: 30000 };
 
 function isRetryableESEFError(error) {
   return error.response
-    ? [502, 503, 504].includes(error.response.status)
+    ? !error.response.headers?.['retry-after'] && [502, 503, 504].includes(error.response.status)
     : transientErrors.has(error.code);
 }
 
-async function readESEF(url, policy, signal, id) {
+// Prefer a different address for a second connection, even if DNS shuffles
+// its answers. Keep the hostname for TLS and all addresses for fallback.
+function lookupForRead() {
+  let previous;
+  return (hostname, options, callback) => {
+    dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+      if (error || !addresses.length) return callback(error, addresses);
+      const first = addresses[0];
+      if (first.address === previous) {
+        const next = addresses.findIndex(a => a.family === first.family && a.address !== previous);
+        if (next > 0) [addresses[0], addresses[next]] = [addresses[next], first];
+      }
+      previous = addresses[0].address;
+      if (options.all) callback(null, addresses);
+      else callback(null, previous, addresses[0].family);
+    });
+  };
+}
+
+async function readESEF(url, policy, signal, id, lookup, overlapping) {
   const { requestTimeoutMs, lookupBudgetMs } = policy;
-  const deadline = lookupBudgetMs > requestTimeoutMs
+  // Keep the backup alive while the first connection times out and the
+  // last one starts. All reads still stop at the original lookup deadline.
+  const useRemaining = lookup && (overlapping || id === policy.maxAttempts);
+  const deadline = !useRemaining && lookupBudgetMs > requestTimeoutMs
     ? AbortSignal.timeout(requestTimeoutMs)
     : undefined;
   try {
     const response = await axios.get(url, {
       signal: deadline ? AbortSignal.any([signal, deadline]) : signal,
-      timeout: requestTimeoutMs,
+      timeout: useRemaining ? lookupBudgetMs : requestTimeoutMs,
+      lookup,
+      // A pooled socket would skip the DNS address selection on a retry.
+      httpsAgent: lookup && id > 1 ? (axios.defaults.httpsAgent ?? false) : undefined,
       headers: {
         Accept: 'application/vnd.api+json',
         'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
@@ -57,7 +84,9 @@ async function readESEF(url, policy, signal, id) {
 }
 
 async function fetchESEF(url, policy, signal) {
-  const { maxAttempts, overlapAfterMs } = policy;
+  const { maxAttempts, overlapAfterMs, finalRetryAfterMs } = policy;
+  const started = performance.now();
+  const lookup = overlapAfterMs ? lookupForRead() : undefined;
   const stop = overlapAfterMs && new AbortController();
   const requestSignal = stop ? AbortSignal.any([signal, stop.signal]) : signal;
   const pending = new Map();
@@ -69,7 +98,8 @@ async function fetchESEF(url, policy, signal) {
     // Measure from launch. Losing one connection must not restart the other
     // connection's wait and leave too little time for the final attempt.
     if (overlapAfterMs) nextStart = performance.now() + overlapAfterMs;
-    pending.set(attempts, readESEF(url, policy, requestSignal, attempts));
+    const overlapping = pending.size > 0;
+    pending.set(attempts, readESEF(url, policy, requestSignal, attempts, lookup, overlapping));
   }
 
   let timer;
@@ -98,7 +128,13 @@ async function fetchESEF(url, policy, signal) {
         if (stalled) throw new Error('Request timed out');
         throw error;
       }
-      await timers.setTimeout(500 * 2 ** (attempts - 1), undefined, { signal });
+      // Two fast TLS resets can otherwise exhaust the whole lookup in seconds.
+      // Count time already spent waiting, including overlapping reads.
+      const recovery = finalRetryAfterMs && attempts === maxAttempts - 1
+        ? started + finalRetryAfterMs - performance.now()
+        : 0;
+      const backoff = 500 * 2 ** (attempts - 1);
+      await timers.setTimeout(Math.max(backoff, recovery), undefined, { signal });
       start();
     }
   } finally {
