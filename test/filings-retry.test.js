@@ -240,3 +240,138 @@ test("direct company filing lookup permits a second full attempt", async (t) => 
     get.mock.calls[1].arguments[1].signal,
   );
 });
+
+function pendingReads(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reads = [];
+  t.mock.method(axios, "get", (url, { signal }) => {
+    const request = Promise.withResolvers();
+    signal.addEventListener("abort", () => request.reject(new axios.CanceledError()), { once: true });
+    reads.push({ ...request, url, signal });
+    return request.promise;
+  });
+  return reads;
+}
+
+test("a stalled entity request can finish first and closes its backup", async (t) => {
+  t.mock.method(performance, "now", () => 0);
+  const reads = pendingReads(t);
+  const result = getEntityDetails("2047");
+  t.mock.timers.tick(24999);
+  await timers.setImmediate();
+  assert.equal(reads.length, 1);
+  t.mock.timers.tick(1);
+  await timers.setImmediate();
+  assert.equal(reads.length, 2);
+  assert.equal(reads[0].url, reads[1].url);
+  reads[0].resolve({
+    data: { data: [{ id: "2047", attributes: { name: "Example" } }] },
+  });
+  assert.equal((await result).name, "Example");
+  assert.equal(reads[1].signal.aborted, true);
+});
+
+test("a backup validation read can finish before the original", async (t) => {
+  const reads = pendingReads(t);
+  const result = getFilingValidation("7");
+  t.mock.timers.tick(25000);
+  await timers.setImmediate();
+  assert.equal(reads.length, 2);
+  assert.equal(reads[0].url, reads[1].url);
+  reads[1].resolve({ data: { data: filing } });
+  assert.equal((await result).filing_id, "7");
+  assert.equal(reads[0].signal.aborted, true);
+});
+
+test("a TLS reset leaves the other connection available", async (t) => {
+  const reads = pendingReads(t);
+  const result = getFilingValidation("7");
+  t.mock.timers.tick(25000);
+  await timers.setImmediate();
+  reads[0].reject(Object.assign(new Error("TLS reset"), { code: "ECONNRESET" }));
+  await timers.setImmediate();
+  assert.equal(reads[1].signal.aborted, false);
+  reads[1].resolve({ data: { data: filing } });
+  assert.equal((await result).country, "FR");
+  t.mock.timers.tick(120000);
+  await timers.setImmediate();
+  assert.equal(reads.length, 2);
+});
+
+test("the caller can cancel both reads without starting a third one", async (t) => {
+  const { calls } = require("../build/call-scope.js");
+  const caller = new AbortController();
+  const reads = pendingReads(t);
+  const result = calls.run(caller.signal, () => getEntityDetails("2047"));
+  t.mock.timers.tick(25000);
+  await timers.setImmediate();
+  caller.abort(new Error("Stop lookup"));
+  await assert.rejects(result, /Stop lookup/);
+  t.mock.timers.tick(120000);
+  assert.equal(reads.length, 2);
+  assert.ok(reads.every((read) => read.signal.aborted));
+});
+
+test("a rate limit cancels any other read and stops retries", async (t) => {
+  const reads = pendingReads(t);
+  const result = getFilingValidation("7");
+  t.mock.timers.tick(25000);
+  await timers.setImmediate();
+  reads[1].reject(Object.assign(new Error("Busy"), { response: { status: 429 } }));
+  await assert.rejects(result, /Rate limit/);
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(reads.length, 2);
+});
+
+test("the third read has time to finish without exceeding two concurrent reads", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const reads = pendingReads(t);
+  const result = getFilingValidation("7");
+  now = 25000;
+  t.mock.timers.tick(25000);
+  await timers.setImmediate();
+  now = 55000;
+  t.mock.timers.tick(30000);
+  await timers.setImmediate();
+  assert.equal(reads.length, 2);
+  reads[0].reject(Object.assign(new Error("Stalled"), { code: "ETIMEDOUT" }));
+  await timers.setImmediate();
+  t.mock.timers.tick(1);
+  await timers.setImmediate();
+  assert.equal(reads.length, 3);
+  reads[1].reject(Object.assign(new Error("Stalled"), { code: "ETIMEDOUT" }));
+  await timers.setImmediate();
+  t.mock.timers.tick(25000);
+  await timers.setImmediate();
+  assert.equal(reads.length, 3);
+  reads[2].resolve({ data: { data: filing } });
+  assert.equal((await result).country, "FR");
+});
+
+for (const [name, lookup] of [
+  ["company filings by entity ID", () => getCompanyFilings("42", { standalone: true })],
+  ["country companies", () => getCountryCompanies("FR")],
+]) {
+  test(name + " can use a second connection after a stall", async (t) => {
+    const reads = pendingReads(t);
+    const result = lookup();
+    t.mock.timers.tick(25000);
+    await timers.setImmediate();
+    assert.equal(reads.length, 2);
+    assert.equal(reads[0].url, reads[1].url);
+    reads[1].resolve({ data: { data: [filing] } });
+    await result;
+    assert.equal(reads[0].signal.aborted, true);
+  });
+}
+
+test("a filing lookup inside a larger analysis keeps a single pending request", async (t) => {
+  const reads = pendingReads(t);
+  const result = getCompanyFilings("42");
+  t.mock.timers.tick(30000);
+  await timers.setImmediate();
+  assert.equal(reads.length, 1);
+  reads[0].resolve({ data: { data: [filing] } });
+  await result;
+});

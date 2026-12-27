@@ -20,9 +20,13 @@ const filingLookup = {
   requestTimeoutMs: 55000,
   lookupBudgetMs: 55000,
 };
-// A standalone lookup can fit two full attempts and backoff inside 120s.
-// Keep the shorter deadline when another request needs time to finish.
-const standaloneLookup = { ...filingLookup, lookupBudgetMs: 115000 };
+// Allow one other read to start during a slow connection. The shared budget
+// covers all attempts and backoff, leaving five seconds for MCP delivery.
+const standaloneLookup = {
+  ...filingLookup,
+  lookupBudgetMs: 115000,
+  overlapAfterMs: 25000,
+};
 const supplementaryLookup = { maxAttempts: 1, requestTimeoutMs: 30000 };
 
 function isRetryableESEFError(error) {
@@ -31,32 +35,75 @@ function isRetryableESEFError(error) {
     : transientErrors.has(error.code);
 }
 
+async function readESEF(url, policy, signal, id) {
+  const { requestTimeoutMs, lookupBudgetMs } = policy;
+  const deadline = lookupBudgetMs > requestTimeoutMs
+    ? AbortSignal.timeout(requestTimeoutMs)
+    : undefined;
+  try {
+    const response = await axios.get(url, {
+      signal: deadline ? AbortSignal.any([signal, deadline]) : signal,
+      timeout: requestTimeoutMs,
+      headers: {
+        Accept: 'application/vnd.api+json',
+        'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
+      },
+    });
+    return { id, response };
+  } catch (error) {
+    const stalled = deadline?.aborted && error.code === 'ERR_CANCELED';
+    return { id, error, stalled };
+  }
+}
+
 async function fetchESEF(url, policy, signal) {
-  const { maxAttempts, requestTimeoutMs, lookupBudgetMs } = policy;
-  for (let attempt = 1; ; attempt++) {
-    // The socket timeout alone may not cover DNS or a stalled handshake.
-    const attemptDeadline =
-      lookupBudgetMs > requestTimeoutMs
-        ? AbortSignal.timeout(requestTimeoutMs)
-        : undefined;
-    try {
-      return await axios.get(url, {
-        signal: attemptDeadline
-          ? AbortSignal.any([signal, attemptDeadline])
-          : signal,
-        timeout: requestTimeoutMs,
-        headers: {
-          Accept: 'application/vnd.api+json',
-          'User-Agent': 'EU-Filings-MCP-Server/0.0.1',
-        },
-      });
-    } catch (error) {
-      callSignal();
-      if (signal?.aborted || attempt >= maxAttempts) throw error;
-      const stalled = attemptDeadline?.aborted && error.code === 'ERR_CANCELED';
+  const { maxAttempts, overlapAfterMs } = policy;
+  const stop = overlapAfterMs && new AbortController();
+  const requestSignal = stop ? AbortSignal.any([signal, stop.signal]) : signal;
+  const pending = new Map();
+  let attempts = 0;
+  let nextStart;
+  function start() {
+    signal?.throwIfAborted();
+    attempts++;
+    // Measure from launch. Losing one connection must not restart the other
+    // connection's wait and leave too little time for the final attempt.
+    if (overlapAfterMs) nextStart = performance.now() + overlapAfterMs;
+    pending.set(attempts, readESEF(url, policy, requestSignal, attempts));
+  }
+
+  let timer;
+  try {
+    start();
+    while (pending.size) {
+      const events = [...pending.values()];
+      if (overlapAfterMs && pending.size === 1 && attempts < maxAttempts) {
+        events.push(new Promise(resolve => {
+          timer = setTimeout(resolve, Math.max(0, nextStart - performance.now()));
+        }));
+      }
+      const result = await Promise.race(events);
+      clearTimeout(timer);
+      signal?.throwIfAborted();
+      if (!result) {
+        start();
+        continue;
+      }
+      pending.delete(result.id);
+      if (result.response) return result.response;
+      const { error, stalled } = result;
       if (!stalled && !isRetryableESEFError(error)) throw error;
-      await timers.setTimeout(500 * 2 ** (attempt - 1), undefined, { signal });
+      if (pending.size) continue;
+      if (attempts >= maxAttempts) {
+        if (stalled) throw new Error('Request timed out');
+        throw error;
+      }
+      await timers.setTimeout(500 * 2 ** (attempts - 1), undefined, { signal });
+      start();
     }
+  } finally {
+    clearTimeout(timer);
+    if (pending.size) stop?.abort();
   }
 }
 
